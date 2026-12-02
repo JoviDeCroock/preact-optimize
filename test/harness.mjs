@@ -12,7 +12,7 @@ import rolldownPlugin from '../packages/rolldown/src/index.js';
 globalThis.requestAnimationFrame = cb => setTimeout(cb, 0);
 globalThis.cancelAnimationFrame = id => clearTimeout(id);
 
-const dom = new JSDOM('<!doctype html><html><body></body></html>');
+const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
 for (const key of ['window', 'document', 'Node', 'Text', 'Element', 'HTMLElement', 'Event', 'InputEvent']) {
 	globalThis[key] = key === 'window' ? dom.window : dom.window[key];
 }

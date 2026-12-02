@@ -3,8 +3,11 @@ import { analyze } from 'preact-optimize/compiler';
 
 const SCRIPT_RE = /\.[cm]?(?:jsx?|tsx)$/;
 
-/** @param {string} id */
-const getLang = id => (/\.[cm]?tsx$/.test(id) ? 'tsx' : 'jsx');
+/**
+ * Plain `.ts` can't be parsed as TSX (`<T>x` casts), so only it parses as `ts`.
+ * @param {string} id
+ */
+const getLang = id => (/\.[cm]?tsx$/.test(id) ? 'tsx' : /\.[cm]?ts$/.test(id) ? 'ts' : 'jsx');
 
 /**
  * @typedef {object} Options
@@ -65,6 +68,7 @@ export default function preactOptimize(options = {}) {
 		/** @param {'static' | 'signals' | 'block'} entry @param {string} name */
 		const helper = (entry, name) => (helpers[`${entry}:${name}`] ||= uid(name));
 		const cachePrefix = uid('h');
+		const value = uid('v');
 		for (let i = 1; i <= plan.hoists.length; i++) taken.add(cachePrefix + i);
 		const templatePrefix = uid('t');
 		for (let i = 1; i <= plan.blocks.length; i++) taken.add(templatePrefix + i);
@@ -139,15 +143,15 @@ export default function preactOptimize(options = {}) {
 					hoist.parent.type === 'JSXAttribute';
 				return {
 					node: hoist.node,
-					open: `${container ? '{' : ''}(${cache} || (${cache} = ${helper('static', '$static')}(`,
-					close: `)))${container ? '}' : ''}`
+					open: `${container ? '{' : ''}(${cache} || ${helper('static', '$static')}(() => (`,
+					close: `), ${value} => (${cache} = ${value})${hoist.wrap ? ', 1' : ''}))${container ? '}' : ''}`
 				};
 			}),
 			...plan.wraps.map(wrap => ({
 				node: wrap.node,
 				open: `${wrap.kind === 'element' ? '{' : ''}${helper(
 					'signals',
-					wrap.kind === 'derived' ? '$derive' : wrap.text ? '$text' : '$hole'
+					wrap.kind === 'derived' ? '$derive' : wrap.text ? '$text' : wrap.attr ? '$attr' : '$hole'
 				)}(() => (`,
 				close: `))${wrap.kind === 'element' ? '}' : ''}`
 			})),

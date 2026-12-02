@@ -45,3 +45,22 @@ jobs:
       - name: Wide fuzz
         if: matrix.node == 22
         run: pnpm fuzz
+
+  # Real apps are mostly on Preact 10: run the suite against it too.
+  preact-10:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11.3.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Use Preact 10
+        run: |
+          printf 'overrides:\n  preact: ^10.29.8\n' >> pnpm-workspace.yaml
+          pnpm install --no-frozen-lockfile
+          node -e "import('preact').then(p => { if (p.render.length < 3) throw new Error('not Preact 10') })"
+      - run: pnpm test

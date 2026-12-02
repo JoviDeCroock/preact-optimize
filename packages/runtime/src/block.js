@@ -1,7 +1,9 @@
 import { options } from 'preact';
 import { jsx } from 'preact/jsx-runtime';
-import { Signal, effect, signal, untracked } from '@preact/signals';
-import { $hole, $text } from './signals.js';
+import { Signal, signal, untracked } from '@preact/signals';
+import { $attr, $text } from './signals.js';
+import { LEGACY } from './env.js';
+import { domEffect, now, setProp, write as writeProp } from './props.js';
 
 /**
  * Blocks: host-only JSX compiled to a DOM template.
@@ -31,6 +33,7 @@ import { $hole, $text } from './signals.js';
  * @property {boolean[]} reactive Per slot, whether it is a function to track.
  * @property {string} [type] The root tag, once `fn` has run.
  * @property {number[]} [text] Indices of text slots.
+ * @property {number[]} [events] Indices of listener slots.
  * @property {import('@preact/signals').Signal<number>} epoch Read by every
  * render with a reactive (or signal) text slot, and by every list of this
  * row, and bumped when an effect finds a vnode in one, so whatever rendered
@@ -80,23 +83,39 @@ function carried(el, name) {
 	return a === b || (a !== a && b !== b);
 }
 
-/** Slot markers, created once and reused by every template. */
+/**
+ * Slot markers, created once and reused by every template. The index isn't
+ * enumerable: `preact/compat` adds `px` to every numeric key of a `style`
+ * object it is given (a copy, so the marker would be lost).
+ */
 const markers = [];
-const marker = (/** @type {number} */ i) => markers[i] || (markers[i] = { $slot: i });
+const marker = (/** @type {number} */ i) =>
+	markers[i] || (markers[i] = Object.defineProperty({}, '$slot', { value: i }));
 const slotOf = (/** @type {any} */ value) =>
 	value != null && typeof value == 'object' && '$slot' in value ? value.$slot : -1;
 
-/** Run the template once with markers to learn its root and text slots. */
+/** Run the template once with markers to learn its root, text and listener slots. */
 function init(/** @type {Template} */ t) {
 	const vnode = t.fn(markers);
 	t.type = vnode.type;
 	t.text = [];
+	t.events = [];
+	const listeners = (/** @type {any} */ props) => {
+		for (const name in props) {
+			const slot = slotOf(props[name]);
+			if (slot >= 0 && name[0] == 'o' && name[1] == 'n') t.events.push(slot);
+		}
+	};
 	const walk = (/** @type {any} */ children) => {
 		if (Array.isArray(children)) return children.forEach(walk);
 		const slot = slotOf(children);
 		if (slot >= 0) t.text.push(slot);
-		else if (children != null && typeof children == 'object') walk(children.props.children);
+		else if (children != null && typeof children == 'object') {
+			listeners(children.props);
+			walk(children.props.children);
+		}
 	};
+	listeners(vnode.props);
 	walk(vnode.props.children);
 }
 
@@ -170,7 +189,10 @@ export function $list(vnode, items, row, t, pure) {
 function fallback(/** @type {Template} */ t, /** @type {any[]} */ values, /** @type {any} */ key) {
 	const s = [];
 	for (let i = 1; i < values.length; i++) {
-		s.push(t.reactive[i - 1] ? (t.text.includes(i - 1) ? $text : $hole)(values[i]) : values[i]);
+		const v = values[i];
+		const at = i - 1;
+		// A listener is read in render, which then re-renders when it changes.
+		s.push(!t.reactive[at] ? v : t.text.includes(at) ? $text(v) : t.events.includes(at) ? v() : $attr(v));
 	}
 	const vnode = t.fn(s);
 	vnode.key = key;
@@ -295,13 +317,17 @@ function mount(dom, t) {
 }
 
 /**
- * Stop a block's effect and its listeners, as Preact's unmount drops an
- * element's listeners. Enough on unmount: its DOM is going away.
+ * Stop a block's effect and its listeners, as Preact 11's unmount drops an
+ * element's listeners (10 leaves them attached). Enough on unmount: its DOM
+ * is going away.
+ * @param {Element & { __pb?: Instance }} dom
+ * @param {boolean} [unmount] Preact is unmounting the element.
  */
-function dispose(/** @type {Element & { __pb?: Instance }} */ dom) {
+function dispose(dom, unmount) {
 	const inst = /** @type {Instance} */ (dom.__pb);
 	dom.__pb = undefined;
 	if (inst.dispose) inst.dispose();
+	if (LEGACY && unmount) return inst;
 	inst.b.slots.forEach(({ name }, i) => {
 		if (name && name[0] == 'o' && name[1] == 'n') /** @type {any} */ (inst.nodes[i]).__pl = undefined;
 	});
@@ -332,17 +358,8 @@ function write(inst, i, value) {
 	const old = inst.old[i];
 	const { name } = inst.b.slots[i];
 	const node = /** @type {any} */ (inst.nodes[i]);
-	if (name == 'value' && node.localName == 'progress' && value == null) {
-		node.removeAttribute(name);
-	} else if (name == 'value') {
-		// Like Preact, compare against the live DOM state, skip null and
-		// undefined, and always write a progress bar's 0 (indeterminate
-		// otherwise).
-		if (value != undefined && (value !== node.value || (node.localName == 'progress' && !value))) {
-			setProp(node, name, value, old);
-		}
-	} else if (name == 'checked') {
-		if (value != undefined && value != node.checked) setProp(node, name, value, old);
+	if (name == 'value' || name == 'checked') {
+		writeProp(node, name, value, old);
 	} else if (value === old) {
 		return;
 	} else if (name) {
@@ -390,7 +407,9 @@ function patch(dom, values) {
 		inst = mount(dom, t);
 	}
 	if (inst.input) {
-		inst.input.value = values;
+		// A render: write now, like Preact would, so layout effects see it.
+		const input = inst.input;
+		now(() => (input.value = values));
 		return;
 	}
 	for (let i = 0; i < inst.nodes.length; i++) {
@@ -398,7 +417,9 @@ function patch(dom, values) {
 			const self = inst;
 			const input = (inst.input = signal(values));
 			try {
-				inst.dispose = effect(() => apply(self, input.value));
+				// Signal changes write after the render pass they cause, which may
+				// unmount this block first.
+				inst.dispose = domEffect(() => apply(self, input.value));
 			} catch (e) {
 				// The effect is gone; let the next render start a new one.
 				inst.input = null;
@@ -603,103 +624,8 @@ options.diffed = vnode => {
 const prevUnmount = /** @type {(vnode: any) => void} */ (options.unmount);
 options.unmount = vnode => {
 	if (typeof vnode.type == 'string') {
-		if (vnode.props.__pob && vnode.__e.__pb) dispose(vnode.__e);
+		if (vnode.props.__pob && vnode.__e.__pb) dispose(vnode.__e, true);
 		else if (vnode.props.__pol) clear(vnode.__e, true);
 	}
 	prevUnmount(vnode);
 };
-
-// Preact's own prop logic, for nodes inside a block.
-
-const CAPTURE = /(PointerCapture)$|Capture$/i;
-/**
- * Per listener prop name, the event it listens to and the one proxy every
- * block element attaches for it.
- * @type {Record<string, { event: string, capture: boolean, proxy: (e: any) => any }>}
- */
-const listeners = {};
-let clock = 0;
-
-/** @param {string} name */
-function listener(name) {
-	let event = name.replace(CAPTURE, '$1');
-	const capture = event != name;
-	event = event.slice(2);
-	if (event[0] < 'a') event = event.toLowerCase();
-	return (listeners[name] = { event, capture, proxy: createProxy(name) });
-}
-
-/**
- * @param {Element & { __pl?: Record<string, any>, __pa?: Record<string, number> }} dom
- * @param {string} name
- * @param {any} value
- * @param {any} oldValue
- */
-function setProp(dom, name, value, oldValue) {
-	if (name == 'style') {
-		const style = /** @type {any} */ (dom).style;
-		if (typeof value == 'string') {
-			style.cssText = value;
-			return;
-		}
-		if (typeof oldValue == 'string') style.cssText = oldValue = '';
-		if (oldValue) for (const k in oldValue) if (!(value && k in value)) setStyle(style, k, '');
-		if (value) {
-			for (const k in value) if (!oldValue || value[k] != oldValue[k]) setStyle(style, k, value[k]);
-		}
-	} else if (name[0] == 'o' && name[1] == 'n') {
-		(dom.__pl || (dom.__pl = {}))[name] = value;
-		if (!value || !oldValue) {
-			const { event, capture, proxy } = listeners[name] || listener(name);
-			(dom.__pa || (dom.__pa = {}))[name] = clock;
-			if (value) dom.addEventListener(event, proxy, capture);
-			else dom.removeEventListener(event, proxy, capture);
-		}
-	} else {
-		// Blocks are never SVG (see the compiler's SVG_ROOTS).
-		if (
-			name != 'width' &&
-			name != 'height' &&
-			name != 'href' &&
-			name != 'list' &&
-			name != 'form' &&
-			name != 'tabIndex' &&
-			name != 'download' &&
-			name != 'rowSpan' &&
-			name != 'colSpan' &&
-			name != 'role' &&
-			name != 'popover' &&
-			name in dom
-		) {
-			try {
-				/** @type {any} */ (dom)[name] = value == null ? '' : value;
-				return;
-			} catch (e) {}
-		}
-		if (typeof value == 'function') return;
-		if (value != null && (value !== false || name[4] == '-')) {
-			dom.setAttribute(name, name == 'popover' && value == true ? '' : value);
-		} else {
-			dom.removeAttribute(name);
-		}
-	}
-}
-
-/** @param {CSSStyleDeclaration} style @param {string} key @param {any} value */
-function setStyle(style, key, value) {
-	if (value == null) value = '';
-	if (key[0] == '-') style.setProperty(key, value);
-	else /** @type {any} */ (style)[key] = value;
-}
-
-/** @param {string} name */
-function createProxy(name) {
-	return function (/** @type {any} */ e) {
-		// Skip listeners attached while this event was already dispatching,
-		// like Preact does.
-		if (e.__poc == null) e.__poc = clock++;
-		else if (e.__poc < this.__pa[name]) return;
-		const fn = this.__pl && this.__pl[name];
-		if (fn) return fn(options.event ? options.event(e) : e);
-	};
-}

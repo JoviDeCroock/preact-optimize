@@ -256,7 +256,7 @@ describe('static hoisting', () => {
 			}`;
 		for (const via of ['babel', 'rolldown']) {
 			const { code: out } = await load(code, via, { hoistComponents: true });
-			assert.doesNotMatch(out, /\$static\(\s*_?jsx\(Child/, via);
+			assert.doesNotMatch(out, /\$static\(\(\) => (\/\* @__PURE__ \*\/ )?_?jsx\(Child/, via);
 		}
 		await equivalent(code, [], { hoistComponents: true });
 	});

@@ -172,7 +172,10 @@ export default function preactOptimize(api, options = {}) {
 				for (const wrap of plan.wraps) {
 					const args = [t.arrowFunctionExpression([], wrap.node)];
 					const call = t.callExpression(
-						helper('signals', wrap.kind === 'derived' ? '$derive' : wrap.text ? '$text' : '$hole'),
+						helper(
+							'signals',
+							wrap.kind === 'derived' ? '$derive' : wrap.text ? '$text' : wrap.attr ? '$attr' : '$hole'
+						),
 						args
 					);
 					replace(wrap.parent, wrap.key, wrap.node, wrap.kind === 'element' ? t.jsxExpressionContainer(call) : call);
@@ -181,13 +184,19 @@ export default function preactOptimize(api, options = {}) {
 				for (const hoist of plan.hoists) {
 					const cache = program.scope.generateUidIdentifier('h');
 					program.scope.push({ id: cache, kind: 'var' });
-					// `_h || (_h = $static(<jsx />))`: evaluated on first use rather
-					// than at module init, which sidesteps TDZ and import cycles for
-					// hoisted component references.
+					// `_h || $static(() => <jsx />, v => (_h = v), 1)`: evaluated on first
+					// use rather than at module init, which sidesteps TDZ and import
+					// cycles for hoisted component references. Server renders create
+					// the tree every time and never cache it.
+					const v = program.scope.generateUidIdentifier('v');
 					const expression = t.logicalExpression(
 						'||',
 						t.cloneNode(cache),
-						t.assignmentExpression('=', t.cloneNode(cache), t.callExpression(helper('static', '$static'), [hoist.node]))
+						t.callExpression(helper('static', '$static'), [
+							t.arrowFunctionExpression([], hoist.node),
+							t.arrowFunctionExpression([v], t.assignmentExpression('=', t.cloneNode(cache), t.cloneNode(v))),
+							...(hoist.wrap ? [t.numericLiteral(1)] : [])
+						])
 					);
 					replace(
 						hoist.parent,

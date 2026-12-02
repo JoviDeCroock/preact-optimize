@@ -219,7 +219,8 @@ export function moduleScope(program) {
 			}
 		} else if ((stmt.type === 'FunctionDeclaration' || stmt.type === 'ClassDeclaration') && stmt.id) {
 			bindings.set(stmt.id.name, {
-				kind: stmt.type === 'FunctionDeclaration' ? 'function' : 'class'
+				kind: stmt.type === 'FunctionDeclaration' ? 'function' : 'class',
+				node: stmt
 			});
 		}
 	}
@@ -831,6 +832,50 @@ function isComponent(fn, ancestors) {
 	);
 }
 
+/** Wrappers a value passes through unchanged. */
+const TRANSPARENT = new Set([
+	'ParenthesizedExpression',
+	'TSAsExpression',
+	'TSSatisfiesExpression',
+	'TSNonNullExpression',
+	'JSXExpressionContainer',
+	'JSXFragment'
+]);
+
+/**
+ * Whether JSX is rendered where it stands: it reaches a component's return
+ * value through host elements, fragments and the branches of `?:`, `&&` and
+ * `||` only. Anything else (a component's children or props, a variable, an
+ * argument) may be inspected as a vnode, so it must stay the element it is.
+ * @param {any} node
+ * @param {any[]} ancestors
+ */
+function rendersInPlace(node, ancestors) {
+	let child = node;
+	let i = ancestors.length - 1;
+	// The Program (or a statement in it) always ends the walk.
+	while (passesThrough(ancestors[i], child)) child = ancestors[i--];
+	const a = ancestors[i];
+	if (a.type === 'ReturnStatement' || (a.type === 'ArrowFunctionExpression' && a.body === child)) {
+		let j = i;
+		while (!isFunction(ancestors[j])) j--;
+		return isComponent(ancestors[j], ancestors.slice(0, j));
+	}
+	return false;
+}
+
+/**
+ * Whether `a` renders its `child` as it is.
+ * @param {any} a
+ * @param {any} child
+ */
+function passesThrough(a, child) {
+	if (a.type === 'JSXElement') return isHostName(a.openingElement.name);
+	if (a.type === 'ConditionalExpression') return a.test !== child;
+	if (a.type === 'LogicalExpression') return a.operator !== '&&' || a.left !== child;
+	return TRANSPARENT.has(a.type);
+}
+
 /**
  * Collect the names a function scope declares up front: parameters, its own
  * name for function expressions, and hoisted `var`/function declarations.
@@ -948,6 +993,8 @@ function walkPattern(node, parent, key, visitExpression) {
  * @property {any} node The expression to wrap.
  * @property {any} parent
  * @property {string} key Where `node` sits on `parent` (may be an array).
+ * @property {boolean} text A child that renders as text (`$text`).
+ * @property {boolean} attr A host attribute's value (`$attr`).
  */
 
 /**
@@ -984,7 +1031,9 @@ function walkPattern(node, parent, key, visitExpression) {
 
 /**
  * @typedef {object} Plan
- * @property {{ node: any, parent: any, key: string }[]} hoists Static JSX.
+ * @property {{ node: any, parent: any, key: string, wrap: boolean }[]} hoists
+ * Static JSX. `wrap`: it is rendered where it stands, so its root may be
+ * wrapped in a Fragment.
  * @property {Wrap[]} wraps Reactive scopes, outermost first.
  * @property {Binding[]} bindings Converted state, memos and derived constants.
  * Each is renamed; `references` are the render-time reads, which become
@@ -1048,18 +1097,22 @@ export function analyze(program, code, options = {}) {
 
 	/** @type {Map<string, string>} */
 	const hookLocals = new Map();
-	if (signals && hooks) {
+	// Without `hooks`, refs still matter to `hoistComponents`: a component
+	// whose render reads one isn't hoisted.
+	if (signals && (hooks || hoistComponents)) {
 		for (const [local, binding] of scope.bindings) {
 			if (
 				binding.kind === 'import' &&
 				HOOK_SOURCES.has(/** @type {string} */ (binding.source)) &&
-				(binding.imported === 'useState' ||
-					binding.imported === 'useReducer' ||
-					binding.imported === 'useMemo' ||
-					binding.imported === 'useCallback' ||
-					binding.imported === 'useRef' ||
-					binding.imported === 'useEffect' ||
-					binding.imported === 'useLayoutEffect')
+				(!hooks
+					? binding.imported === 'useRef'
+					: binding.imported === 'useState' ||
+						binding.imported === 'useReducer' ||
+						binding.imported === 'useMemo' ||
+						binding.imported === 'useCallback' ||
+						binding.imported === 'useRef' ||
+						binding.imported === 'useEffect' ||
+						binding.imported === 'useLayoutEffect')
 			) {
 				hookLocals.set(local, binding.imported);
 			}
@@ -1488,7 +1541,7 @@ export function analyze(program, code, options = {}) {
 			(node.type === 'JSXElement' || node.type === 'JSXFragment') &&
 			isStaticJSX(node, { hoistComponents, scope })
 		) {
-			hoists.push({ node, parent, key });
+			hoists.push({ node, parent, key, wrap: rendersInPlace(node, ancestors) });
 			return;
 		}
 
@@ -1682,7 +1735,9 @@ export function analyze(program, code, options = {}) {
 			walkPattern(node.id, node, 'id', (expr, p, k) => visit(expr, p, k, null, depth));
 			const c = node.id.type === 'Identifier' && resolve(node.id.name);
 			if (node.init) {
-				if (c && c.kind === 'derived' && c.declarator === node) {
+				// Inside a block's slot (or with `signals` off) no derived scope was
+				// set up, and the constant stays as it is.
+				if (c && c.kind === 'derived' && c.declarator === node && c.scope) {
 					const saved = chain;
 					enter(c.scope);
 					visit(node.init, node, 'init', null, depth);
@@ -1950,7 +2005,8 @@ export function analyze(program, code, options = {}) {
 			node: s.node,
 			parent: s.parent,
 			key: s.key,
-			text: (s.kind === 'return' || !!s.text) && !s.node.type.startsWith('JSX')
+			text: (s.kind === 'return' || !!s.text) && !s.node.type.startsWith('JSX'),
+			attr: s.kind === 'hole' && !s.text
 		}));
 
 	/** @type {Map<any, Binding>} */
@@ -2073,8 +2129,28 @@ export function analyze(program, code, options = {}) {
 		lists.push({ node: list.node, parent: list.parent, key: list.key, items: list.items, fn, block, pure });
 	}
 
+	// A component whose render reads a ref's `.current` only shows a new value
+	// when something else re-renders it, which a hoisted element's parent no
+	// longer does.
+	/** @param {any} node */
+	const hoistable = node => {
+		let ok = true;
+		const walk = (/** @type {any} */ n) => {
+			if (!ok || !n || typeof n.type != 'string') return;
+			if (n.type === 'JSXElement' && !isHostName(n.openingElement.name)) {
+				const binding = scope.bindings.get(componentRoot(n.openingElement.name));
+				let fn = binding && (binding.node || binding.init);
+				while (fn && isCall(fn)) fn = unwrap(fn.arguments[0]);
+				if (fn && readsRef.has(fn)) ok = false;
+			}
+			eachChild(n, walk);
+		};
+		walk(node);
+		return ok;
+	};
+
 	return {
-		hoists,
+		hoists: readsRef.size ? hoists.filter(hoist => hoistable(hoist.node)) : hoists,
 		blocks,
 		lists,
 		wraps,

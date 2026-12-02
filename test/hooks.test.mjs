@@ -427,8 +427,10 @@ describe('review regressions', () => {
 			}`;
 		await transformed(code, { n: true });
 		const runs = await equivalent(code, [click, click, click], HOOKS);
-		for (const via of ['babel', 'rolldown']) assert.equal(runs[via].stats.runs, 2, via);
-		assert.equal(runs.none.stats.runs, 2);
+		// Preact 10's hooks compare with `!==`, so each `NaN` is an update there.
+		const expected = render.length > 2 ? 4 : 2;
+		for (const via of ['babel', 'rolldown']) assert.equal(runs[via].stats.runs, expected, via);
+		assert.equal(runs.none.stats.runs, expected);
 	});
 
 	test('an effect without dependencies keeps its state as hooks', async () => {

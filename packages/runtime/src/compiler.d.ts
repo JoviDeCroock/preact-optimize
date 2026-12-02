@@ -20,6 +20,8 @@ export interface Wrap {
 	key: string;
 	/** Rendered as a child, where a computed renders through signals' text binding. */
 	text: boolean;
+	/** A host attribute's value, bound by `$attr`. */
+	attr: boolean;
 }
 export interface Reference {
 	node: any;
@@ -76,7 +78,7 @@ export interface Diagnostic {
 	column: number;
 }
 export interface Plan {
-	hoists: { node: any; parent: any; key: string }[];
+	hoists: { node: any; parent: any; key: string; wrap: boolean }[];
 	wraps: Wrap[];
 	blocks: Block[];
 	lists: List[];

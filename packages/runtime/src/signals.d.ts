@@ -1,6 +1,7 @@
 import type { Signal } from '@preact/signals';
 export declare function $hole<T>(fn: () => T): T;
 export declare function $text<T>(fn: () => T): T;
+export declare function $attr<T>(fn: () => T): T;
 export declare function $derive<T>(fn: () => T): import('@preact/signals').ReadonlySignal<T>;
 export declare function $useState<S>(initial: S | (() => S)): [Signal<S>, (update: S | ((prev: S) => S)) => void];
 export declare function $useReducer<S, A, I = S>(

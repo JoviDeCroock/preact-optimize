@@ -98,7 +98,7 @@ describe('syntax', () => {
 		const out = await rolldownTransform(code, 'entry.tsx');
 		assert.match(out.code, /\$text\(\(\) => \(count\.value! \+ items\.length\)\)/);
 		assert.match(out.code, /<hr \/>/);
-		assert.match(out.code, /\$static\(<hr \/>\)/);
+		assert.match(out.code, /\$static\(\(\) => \(<hr \/>\), _v => \(_h1 = _v\)\)/);
 
 		const babel = await transformAsync(code, {
 			filename: 'entry.tsx',
@@ -109,7 +109,7 @@ describe('syntax', () => {
 			plugins: [babelPlugin]
 		});
 		assert.match(babel.code, /_\$text\(\(\) => count\.value!? \+ items\.length\)/);
-		assert.match(babel.code, /_\$static\(<hr \/>\)/);
+		assert.match(babel.code, /_\$static\(\(\) => <hr \/>, _v => _h = _v\)/);
 	});
 
 	test('non-ASCII text keeps offsets intact', async () => {
@@ -164,7 +164,7 @@ describe('syntax', () => {
 				export const App = () => tree;`,
 				via
 			);
-			assert.doesNotMatch(code, /\$static\(|\$hole\(/, via);
+			assert.doesNotMatch(code, /\$static\(|\$hole\(|\$attr\(/, via);
 		}
 	});
 

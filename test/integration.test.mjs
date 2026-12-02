@@ -50,7 +50,7 @@ describe('vite 8', async () => {
 			}
 		});
 		const chunk = [result].flat()[0].output[0];
-		assert.match(chunk.code, /\$hole/);
+		assert.match(chunk.code, /\$attr/);
 		assert.match(chunk.code, /\$static/);
 		assert.match(chunk.code, /\$useState/);
 
@@ -80,7 +80,7 @@ describe('vite 8', async () => {
 		});
 		try {
 			const result = await server.transformRequest('/src/App.jsx');
-			assert.match(result.code, /\$hole/);
+			assert.match(result.code, /\$attr/);
 			assert.match(result.code, /\$static/);
 			assert.ok(result.map, 'source map');
 		} finally {
@@ -101,10 +101,10 @@ describe('babel 7', () => {
 				[require.resolve('babel7-jsx'), JSX]
 			]
 		});
-		assert.match(result.code, /_\$hole\(\(\) => count\.value\)/);
+		assert.match(result.code, /_\$attr\(\(\) => count\.value\)/);
 		assert.match(result.code, /_\$text\(\(\) => count\.value\)/);
 		assert.match(result.code, /_\$text\(\(\) => _text\.value\)/);
 		assert.match(result.code, /_\$useState\('a'\)/);
-		assert.match(result.code, /_h \|\| \(_h = _\$static\(_jsxs?\("h1"/);
+		assert.match(result.code, /_h \|\| _\$static\(\(\) => _jsxs?\("h1"[^]*_v => _h = _v, 1\)/);
 	});
 });
