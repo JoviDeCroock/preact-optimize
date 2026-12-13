@@ -18,6 +18,8 @@ export interface PreactOptimizeOptions {
 	signals?: boolean;
 	/** Back `useState`/`useReducer` state with signals when no read needs the render. @default false */
 	hooks?: boolean;
+	/** Keep effect dependencies on Preact's commit schedule. @default false */
+	preserveEffectOrder?: boolean;
 	/**
 	 * Render host-only JSX trees from cloned DOM templates, patching only their
 	 * dynamic parts. Experimental; needs `signals`. @default false

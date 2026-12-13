@@ -34,7 +34,7 @@ export default {
 };
 ```
 
-`signals`, `hooks` and `blocks` need `@preact/signals` installed.
+`signals`, `hooks` and `blocks` need `@preact/signals` installed. When using Preact 11.3, use a single copy of `@preact/signals` 2.12 or later and `preact-render-to-string` 6.8.4 or later for SSR. Older builds can fail to recognize Preact’s newer vnode marker.
 
 | Option                | Default                         |                                                                                                      |
 | --------------------- | ------------------------------- | ---------------------------------------------------------------------------------------------------- |
@@ -42,6 +42,7 @@ export default {
 | `hoistComponents`     | `false`                         | Also cache static trees that contain component elements                                              |
 | `signals`             | `true`                          | Turn `.value` reads in JSX into DOM bindings                                                         |
 | `hooks`               | `false`                         | Back `useState`/`useReducer` state with signals when no read needs the render                        |
+| `preserveEffectOrder` | `false`                         | Leave effect hooks and their dependencies on Preact's schedule when using `hooks`                    |
 | `blocks`              | `false`                         | Render host-only JSX trees from cloned DOM templates (experimental)                                  |
 | `runtime`             | `'preact-optimize'`             | Where helpers are imported from                                                                      |
 | `report`              |                                 | `(file, report) => void`, called per file with how many reactive reads moved and why the rest didn't |
@@ -259,6 +260,7 @@ In the [js-framework-benchmark](https://github.com/krausest/js-framework-benchma
 - **`hooks`** is experimental. It assumes what React Compiler assumes: a render is a pure function of props, state, context and signals. A render that reads mutable module state, `Date.now()` or a store without a subscription stops refreshing when the state it used to piggyback on converts (refs are detected, see `render-reads-ref`).
   - Closures take their snapshot when they are called, not when the render that created them ran. This differs only for a closure created in one render and called after later updates without being recreated, e.g. one stored on first render only.
   - Functions passed to component props named `on*` are taken to be event handlers. A child that lists such a prop in an effect's dependencies, or compares it in `memo`, no longer sees a new function when the converted state changes.
+  - For components where cleanup order or commit timing matters, set `preserveEffectOrder: true` alongside `hooks: true`. Both plugins leave direct `useEffect` and `useLayoutEffect` calls and the state they depend on with Preact. Unrelated state is still eligible for conversion.
   - Converted effects re-run after signals have flushed the DOM: layout effects a few microtasks after the update rather than synchronously in the commit, passive effects on the next frame as before. A converted parent effect can therefore run before a child's effects from the same update, and each converted effect runs its cleanup right before its own re-run.
   - State compares with `Object.is` (`!==` on Preact 10, as its hooks do) except that `-0` to `0` is no update (signals compare with `!==`).
   - Reads hidden behind calls (`const f = () => x; ... {f()}`) aren't seen by the analysis. They stay correct because the component subscribes when it renders, but they don't move.
@@ -266,13 +268,17 @@ In the [js-framework-benchmark](https://github.com/krausest/js-framework-benchma
 - **Mutation the analysis can't see.** Writes are found by name (`x = ...`, `x++`, `o.v = ...`, `delete o.v`), not through calls. A `.value` write to a non-signal object that a hook returns fresh every render is taken for a signal write: a hole reading it next to a signal keeps the old object's value where the next render would make a new one. A hole that re-runs after a signal write sees an object or array as it is then, where Preact keeps showing what the render saw until the next render. That differs when the object is mutated through a method after the JSX was created (`const a = [n]; const el = <p>{a.length + count.value}</p>; a.push(1)`), or, with `hooks`, when converted object state is mutated in place from outside the component (React, too, expects state to be replaced, not mutated).
 - **`.value` is a syntactic heuristic.** Non-signal `.value` reads in holes stay correct, but allocate a computed per render. A non-signal `x.value` dependency stays an ordinary dependency.
 - **Blocks** are experimental.
-  - Hydrating a block replaces the server-rendered contents of its root element instead of adopting them.
+  - When a root starts with existing markup, Preact reconciles the original JSX for blocks and keyed lists in that root. This preserves DOM identity, focus and early input. The root stays on this path through later updates until `render(null, root)`. Empty client roots still use templates.
   - A block's template passes through `options.vnode` once, not per render, and its slot values never do, so `preact/compat`'s value-dependent normalization doesn't apply (numeric `style` values are the exception: blocks add `px` as compat would), and devtools don't see inside a block. Leave `blocks` off with compat.
   - Static attributes come from the template, so a cloned element can list its attributes in a different order than Preact would set them.
   - As with holes, errors thrown by a slot re-running after a signal write surface from that write.
   - A list reuses a pure row while its item is the same value, so a row doesn't see an item mutated in place, as with `memo`. Errors from a pure row's callback are thrown from the list's element, so a component that is its own error boundary catches them where Preact would pass them to its parent. When a new item's row turns out to hold a vnode in its text, that row is missing for one render: the list re-renders as plain children from then on.
 - **Preact 10** is detected at runtime (its `render` takes a third `replaceNode` argument) and followed where it differs from 11: blocks add `px` to numeric styles and keep listeners when they unmount, converted state and dependencies compare with `!==` (so setting `NaN` again re-renders), an `<option>`'s changed `value` is written again, and hoisted elements aren't wrapped.
 - **Hydration**: Preact 11.0.1 core mis-hydrates adjacent _numeric_ text children (`<i>{0}{0}</i>` over server `<i>00</i>` becomes `000`). This happens without this plugin too; holes just make it more common.
+
+## Check the cost in your app
+
+From this checkout, run `pnpm bench:size /path/to/vite-app --budget 500` on a Vite 8 Preact client project with the runtime installed and the optimizer disabled in its config. This runs the project's Vite config four times with output writing disabled. It compares plain, default, hooks with component hoisting, and the same options with blocks. It sums independently compressed JavaScript chunks, including runtime helpers and lazy chunks. The budget is the allowed gzip increase over plain (default zero). The report picks the smallest build. Check interaction timings separately before trading bytes for faster updates.
 
 ## Numbers
 
