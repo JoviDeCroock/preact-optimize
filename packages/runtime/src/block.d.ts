@@ -4,6 +4,15 @@ export interface Template {
 	reactive: boolean[];
 }
 export declare function $template(fn: (s: any[]) => any, reactive: number[]): Template;
+/** Preclassified slots. Uppercase letters indicate reactive slots. */
+export declare function $shape(
+	fn: (s: any[]) => any,
+	type: string,
+	kinds: string,
+	attr?: typeof import('./signals.js').$attr
+): Template;
+/** A block without host attributes. */
+export declare function $textShape(fn: (s: any[]) => any, type: string, kinds: string): Template;
 /** Render a template with this render's slot values (`[template, ...slots]`). */
 export declare function $block(values: [Template, ...any[]], key?: any): any;
 /**

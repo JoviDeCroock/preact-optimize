@@ -39,6 +39,9 @@ export interface Binding {
 }
 /** A host-only tree printed as `$block([template, ...slots], key)`. */
 export interface Block {
+	hasProps: boolean;
+	/** Text, event and prop slots (t, e, p), uppercase when reactive. */
+	kinds: string;
 	node: any;
 	parent: any;
 	key: string;
@@ -68,6 +71,7 @@ export interface ListShape {
 	root: any;
 }
 export interface BlockShape {
+	hasProps: boolean;
 	slots: { node: any; container: any; name: string | null }[];
 	key: any;
 }
@@ -98,7 +102,7 @@ export interface Plan {
 	stats: { reads: number; moved: number };
 }
 export interface AnalyzeOptions {
-	hoist?: boolean;
+	hoist?: boolean | 'auto';
 	hoistComponents?: boolean;
 	signals?: boolean;
 	hooks?: boolean;

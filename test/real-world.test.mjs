@@ -65,7 +65,7 @@ describe('static children handed to components', () => {
 			export const Arrow = () => (<section><p>hi</p></section>);
 			function helper() { return <nav><a>x</a></nav>; }`;
 		for (const via of ['babel', 'rolldown']) {
-			const out = await compile(code, via);
+			const out = await compile(code, via, { hoist: true });
 			const wrapped = out.match(/, 1\)/g) || [];
 			// The two branches and the arrow's return; not `<hr />` (a leaf is
 			// never wrapped, but it isn't marked either), the menu item, the icon

@@ -67,7 +67,8 @@ const HOOKS = { hooks: true };
 
 describe('hoisting', () => {
 	test('literal kinds', () => {
-		const { hoists } = plan(`function App() {
+		const { hoists } = plan(
+			`function App() {
 			return <div>
 				<p a={1} b={-1} c={'s'} d={null} e={true} f={10n} g={\`t\`} h={!0} />
 				<p r={/x/} />
@@ -87,7 +88,9 @@ describe('hoisting', () => {
 				<p a=<b /> />
 				<p a=<b c={x} /> />
 			</div>;
-		}`);
+		}`,
+			{ hoist: true }
+		);
 		assert.deepEqual(hoists, [
 			`<p a={1} b={-1} c={'s'} d={null} e={true} f={10n} g={\`t\`} h={!0} />`,
 			`<p o={{ a: 1, 'b': 2, 3: [4, 'five'] }} />`,
@@ -97,7 +100,8 @@ describe('hoisting', () => {
 	});
 
 	test('module constants', () => {
-		const { hoists } = plan(`${SIGNALS}import def, * as ns from 'x';
+		const { hoists } = plan(
+			`${SIGNALS}import def, * as ns from 'x';
 			import { 'quoted name' as q } from 'y';
 			const N = 1, LIST = ['a'], OBJ = { a: 1 };
 			let L = 1;
@@ -126,7 +130,9 @@ describe('hoisting', () => {
 					<p a={MUT2} />
 					<p a={Missing} />
 				</div>;
-			}`);
+			}`,
+			{ hoist: true }
+		);
 		assert.deepEqual(hoists, [
 			'<p>{N}</p>',
 			'<p a={LIST} b={OBJ} c={K} d={f} h={H} />',
@@ -137,7 +143,8 @@ describe('hoisting', () => {
 	});
 
 	test('shadowed or reassigned module bindings stay dynamic', () => {
-		const { hoists } = plan(`const A = 1, B = 2, C = 3, D = 4, E = 5, F = 6, G = 7, H = 8;
+		const { hoists } = plan(
+			`const A = 1, B = 2, C = 3, D = 4, E = 5, F = 6, G = 7, H = 8;
 			function f(A) { try {} catch (B) {} }
 			const g = function C() {};
 			const h = class D {};
@@ -145,7 +152,9 @@ describe('hoisting', () => {
 			function j() { var G; class H {} }
 			function App() {
 				return <p a={A} b={B} c={C} d={D} e={E} f={F} g={G} h={H} />;
-			}`);
+			}`,
+			{ hoist: true }
+		);
 		assert.deepEqual(hoists, []);
 	});
 
@@ -165,8 +174,8 @@ describe('hoisting', () => {
 					<svg:rect />
 				</div>;
 			}`;
-		assert.deepEqual(plan(code).hoists, ['<i />', '<i />', '<x-el a="1" />', '<svg:rect />']);
-		assert.deepEqual(plan(code, { hoistComponents: true }).hoists, [
+		assert.deepEqual(plan(code, { hoist: true }).hoists, ['<i />', '<i />', '<x-el a="1" />', '<svg:rect />']);
+		assert.deepEqual(plan(code, { hoist: true, hoistComponents: true }).hoists, [
 			'<i />',
 			'<i />',
 			'<Card title="x" />',
@@ -193,7 +202,7 @@ describe('hoisting', () => {
 					<p a={(s satisfies T).value} />
 				</div>;
 			}`,
-			{},
+			{ hoist: true },
 			true
 		);
 		// An import could be a signal, so `d={V}` keeps its element dynamic.

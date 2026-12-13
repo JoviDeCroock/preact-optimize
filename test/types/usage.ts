@@ -11,10 +11,10 @@ import { jsx } from 'preact/jsx-runtime';
 
 const report = (file: string, r: OptimizeReport) => r.diagnostics.map(d => `${file}:${d.line} ${d.reason}`);
 
-const babel: PreactOptimizePlugin = babelPlugin({}, { hooks: true, blocks: true, report });
+const babel: PreactOptimizePlugin = babelPlugin({}, { hoist: 'auto', hooks: true, blocks: true, report });
 babel.name satisfies string;
 
-const vite = rolldownPlugin({ hoistComponents: true, include: /\.tsx$/, report });
+const vite = rolldownPlugin({ hoist: 'auto', hoistComponents: true, include: /\.tsx$/, report });
 vite.enforce satisfies 'pre';
 // @ts-expect-error unknown option
 rolldownPlugin({ hoisting: true });

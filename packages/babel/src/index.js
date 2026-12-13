@@ -2,7 +2,7 @@ import { analyze } from 'preact-optimize/compiler';
 
 /**
  * @typedef {object} Options
- * @property {boolean} [hoist=true] Cache static JSX at module scope.
+ * @property {boolean | 'auto'} [hoist='auto'] Skip small static host trees by default.
  * @property {boolean} [hoistComponents=false] Also cache static trees that
  * contain component elements. Those components then only re-render from
  * their own state, context or signals, like `memo()` with constant props.
@@ -129,17 +129,18 @@ export default function preactOptimize(api, options = {}) {
 					const opening = root.openingElement;
 					opening.attributes = opening.attributes.filter((/** @type {any} */ attr) => attr.name.name !== 'key');
 					const values = [];
-					const reactive = [];
+
 					for (let i = 0; i < block.slots.length; i++) {
 						const { node, container, reactive: isReactive } = block.slots[i];
 						container.expression = t.memberExpression(t.identifier('s'), t.numericLiteral(i), true);
 						values.push(isReactive ? t.arrowFunctionExpression([], node) : node);
-						if (isReactive) reactive.push(t.numericLiteral(i));
 					}
 					const template = program.scope.generateUidIdentifier('t');
-					const init = t.callExpression(helper('block', '$template'), [
+					const init = t.callExpression(helper('block', block.hasProps ? '$shape' : '$textShape'), [
 						t.arrowFunctionExpression([t.identifier('s')], t.cloneNode(root, true)),
-						t.arrayExpression(reactive)
+						t.stringLiteral(opening.name.name),
+						t.stringLiteral(block.kinds),
+						...(block.kinds.includes('P') ? [helper('signals', '$attr')] : [])
 					]);
 					// Unused components can drop their templates.
 					t.addComment(init, 'leading', '#__PURE__');

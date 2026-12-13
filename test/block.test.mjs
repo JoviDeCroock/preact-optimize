@@ -549,7 +549,7 @@ describe('block shapes', () => {
 	test('templates are pure, so unused components drop them', async () => {
 		const out = await compiled(one('<p class={a}>{b}<i /></p>'), { blocks: true });
 		for (const [via, text] of Object.entries(out)) {
-			assert.match(text, /_t\d* = \/\* @__PURE__ \*\/ _?\$template\(|_t\d* = \/\*#__PURE__\*\/_?\$template\(/, via);
+			assert.match(text, /_t\d* = \/\* @__PURE__ \*\/ _?\$shape\(|_t\d* = \/\*#__PURE__\*\/_?\$shape\(/, via);
 		}
 	});
 
