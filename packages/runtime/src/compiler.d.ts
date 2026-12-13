@@ -102,6 +102,7 @@ export interface AnalyzeOptions {
 	hoistComponents?: boolean;
 	signals?: boolean;
 	hooks?: boolean;
+	preserveEffectOrder?: boolean;
 	blocks?: boolean;
 }
 export declare function patternNames(node: any, names: Set<string>): Set<string>;

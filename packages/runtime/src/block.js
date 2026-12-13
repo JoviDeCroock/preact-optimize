@@ -1,4 +1,5 @@
 import { options } from 'preact';
+import preact from 'preact/package.json' with { type: 'json' };
 import { jsx } from 'preact/jsx-runtime';
 import { Signal, signal, untracked } from '@preact/signals';
 import { $attr, $text } from './signals.js';
@@ -316,10 +317,12 @@ function mount(dom, t) {
 	return (dom.__pb = { t, b, nodes, old: [], input: null, dispose: null });
 }
 
+// Preact 11.0 and 11.1 cleared handlers on unmount. 11.2 restored
+// bubbling through detached elements, as in 10.
+const clearsListeners = /^11\.[01]\./.test(preact.version);
+
 /**
- * Stop a block's effect and its listeners, as Preact 11's unmount drops an
- * element's listeners (10 leaves them attached). Enough on unmount: its DOM
- * is going away.
+ * Stop a block's effect. On unmount, match Preact's listener lifetime.
  * @param {Element & { __pb?: Instance }} dom
  * @param {boolean} [unmount] Preact is unmounting the element.
  */
@@ -327,7 +330,7 @@ function dispose(dom, unmount) {
 	const inst = /** @type {Instance} */ (dom.__pb);
 	dom.__pb = undefined;
 	if (inst.dispose) inst.dispose();
-	if (LEGACY && unmount) return inst;
+	if (unmount && (LEGACY || !clearsListeners)) return inst;
 	inst.b.slots.forEach(({ name }, i) => {
 		if (name && name[0] == 'o' && name[1] == 'n') /** @type {any} */ (inst.nodes[i]).__pl = undefined;
 	});
@@ -517,7 +520,7 @@ function reconcile(parent, args) {
 
 /** Forget a row and stop its block. @param {List} list @param {Row} r */
 function drop(list, r) {
-	dispose(r.el);
+	dispose(r.el, true);
 	if (list.keys.get(r.key) == r) list.keys.delete(r.key);
 	if (list.items.get(r.item) == r) list.items.delete(r.item);
 	return r.el;
@@ -598,6 +601,39 @@ const HAS_DOM = typeof Element != 'undefined';
 if (HAS_DOM) install(Element.prototype);
 
 // `@preact/signals`, imported above, has installed its own hooks already.
+// A block setter runs after Preact has collected the existing children for
+// removal. Hand those roots back to Preact before the host diff instead.
+// Keep doing so on updates: switching to a cloned template on the next render
+// would still discard focus, selection and other live state. Preact 10 has
+// no hydration flag on the root vnode, so include first renders over markup.
+let adopted;
+const prevRoot = options.__;
+options.__ = (vnode, parent) => {
+	if (vnode == null) adopted?.delete(parent);
+	else if (!parent.__k && parent.firstChild) (adopted ||= new WeakSet()).add(parent);
+	if (prevRoot) prevRoot(vnode, parent);
+};
+
+const prevDiff = options.__b;
+options.__b = vnode => {
+	const props = vnode.props;
+	if (adopted && typeof vnode.type == 'string' && (props.__pob || props.__pol)) {
+		let root = vnode;
+		while (root.__) root = root.__;
+		if (adopted.has(root.__c?.__P)) {
+			if (props.__pob) {
+				const values = props.__pob();
+				vnode.props = fallback(values[0], values, vnode.key).props;
+			} else {
+				const [items, row] = props.__pol();
+				const { __pol, ...rest } = props;
+				vnode.props = { ...rest, children: row ? items.map(row) : items };
+			}
+		}
+	}
+	prevDiff(vnode);
+};
+
 const prevDiffed = /** @type {(vnode: any) => void} */ (options.diffed);
 options.diffed = vnode => {
 	const dom = vnode.__e;

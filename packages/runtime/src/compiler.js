@@ -1072,6 +1072,7 @@ function walkPattern(node, parent, key, visitExpression) {
  * @property {boolean} [hoistComponents=false]
  * @property {boolean} [signals=true]
  * @property {boolean} [hooks=false]
+ * @property {boolean} [preserveEffectOrder=false] Keep effects and their dependencies on Preact's schedule.
  * @property {boolean} [blocks=false] Needs `signals`.
  */
 
@@ -1320,7 +1321,13 @@ export function analyze(program, code, options = {}) {
 		for (const stmt of fn.body.body) {
 			const call = stmt.type === 'ExpressionStatement' && unwrap(stmt.expression);
 			const effect = call && isCall(call) && call.callee.type === 'Identifier' && hookLocals.get(call.callee.name);
-			if ((effect === 'useEffect' || effect === 'useLayoutEffect') && isMemoizable(call)) {
+			// Without a dependency owner, captures and dependency reads keep
+			// their normal render semantics, including cleanup ordering.
+			if (
+				!options.preserveEffectOrder &&
+				(effect === 'useEffect' || effect === 'useLayoutEffect') &&
+				isMemoizable(call)
+			) {
 				const owner = {
 					call,
 					frame: fn,

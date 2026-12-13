@@ -13,6 +13,7 @@
     "typecheck": "tsc -p .",
     "check": "pnpm lint && pnpm format:check && pnpm typecheck",
     "bench": "node bench/work.mjs",
+    "bench:size": "node bench/size.mjs",
     "bench:browser": "node bench/browser/run.mjs",
     "changeset": "changeset",
     "version": "changeset version && pnpm install --lockfile-only"

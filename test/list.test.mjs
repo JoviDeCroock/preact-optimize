@@ -334,22 +334,27 @@ describe('lists', () => {
 		}
 	});
 
-	test('rows stop listening when the list unmounts or clears', async () => {
+	test('row listeners match Preact when the list unmounts or clears', async () => {
 		for (const options of MODES) {
-			for (const via of ['babel', 'rolldown']) {
-				const { module } = await load(TABLE, via, options);
+			let expected;
+			for (const via of ['none', 'babel', 'rolldown']) {
+				const { module } = await load(TABLE.replace('() => setSelected(id)', '() => stats.clicked++'), via, options);
+				module.stats.clicked = 0;
 				const root = container();
 				render(h(module.App, null), root);
 				const kept = root.querySelector('.select');
 				render(null, root);
 				kept.dispatchEvent(new Event('click', { bubbles: true }));
-				assert.equal(kept.__pl, undefined, via);
+				const afterUnmount = module.stats.clicked;
 
 				render(h(module.App, null), root);
 				const removed = root.querySelector('.select');
 				module.stats.set([]);
 				await settle();
-				assert.equal(removed.__pl, undefined, via);
+				removed.dispatchEvent(new Event('click', { bubbles: true }));
+				const counts = [afterUnmount, module.stats.clicked - afterUnmount];
+				expected ??= counts;
+				assert.deepEqual(counts, expected, via);
 				render(null, root);
 			}
 		}

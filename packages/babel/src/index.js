@@ -12,6 +12,7 @@ import { analyze } from 'preact-optimize/compiler';
  * @property {boolean} [hooks=false] Back `useState`/`useReducer` state with a
  * signal when every render-time read of it can move out of render, so
  * updates skip the component render. Requires `signals`.
+ * @property {boolean} [preserveEffectOrder=false] Keep effects and their dependencies on Preact's schedule.
  * @property {boolean} [blocks=false] Render host-only JSX trees from cloned
  * DOM templates, patching only their dynamic parts. Requires `signals`.
  * @property {string} [runtime='preact-optimize'] Module the helpers are

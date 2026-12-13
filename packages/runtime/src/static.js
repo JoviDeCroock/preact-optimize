@@ -1,4 +1,4 @@
-import { Fragment, createElement, options } from 'preact';
+import { Fragment, createElement, isValidElement, options } from 'preact';
 import { LEGACY } from './env.js';
 
 const HAS_DOM = typeof document != 'undefined';
@@ -81,7 +81,7 @@ function mark(vnode) {
 	} else if (
 		vnode != null &&
 		typeof vnode == 'object' &&
-		vnode.constructor === undefined &&
+		isValidElement(vnode) &&
 		Object.prototype.hasOwnProperty.call(vnode, 'type')
 	) {
 		// Preact's own check rules out other objects handed to a component;
