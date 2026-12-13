@@ -476,6 +476,29 @@ export function isStaticJSX(node, opts) {
 }
 
 /**
+ * A cache expression and a module variable per hoist, plus a shared runtime,
+ * rarely pay for themselves on a leaf or a pair of host nodes. Components
+ * are explicitly opted in and skipping their render can save arbitrary work.
+ * @param {any} node
+ */
+function worthHoisting(node) {
+	let count = 0;
+	const visit = (/** @type {any} */ n) => {
+		if (count >= 3) return;
+		if (n.type === 'JSXElement') {
+			if (!isHostName(n.openingElement.name)) {
+				count = 3;
+				return;
+			}
+			count++;
+		}
+		eachChild(n, visit);
+	};
+	visit(node);
+	return count >= 3;
+}
+
+/**
  * Tags a block never contains: their children or values need Preact's own
  * handling, they switch namespace, or they are custom elements whose props
  * may be properties the template can't carry.
@@ -524,6 +547,7 @@ const isBlockTag = name =>
 
 /**
  * @typedef {object} BlockShape
+ * @property {boolean} hasProps Any host attribute besides the key.
  * @property {{ node: any, container: any, name: string | null }[]} slots
  * Dynamic attribute values (`name`) and text children (`name: null`), in
  * source order.
@@ -548,6 +572,7 @@ export function blockShape(root) {
 	const slots = [];
 	let key = null;
 	let nodes = 0;
+	let hasProps = false;
 	/** @param {any} el @param {boolean} isRoot */
 	const element = (el, isRoot) => {
 		if (!isBlockTag(el.openingElement.name)) return false;
@@ -567,6 +592,7 @@ export function blockShape(root) {
 			if (/^(?:key|ref|children|dangerouslySetInnerHTML|innerHTML|innerText|textContent|is)$/.test(name)) {
 				return false;
 			}
+			hasProps = true;
 			// Literal values stay in the template (the runtime applies the ones
 			// a clone can't carry, like `value`, as properties).
 			if (value && value.type === 'JSXExpressionContainer') {
@@ -596,7 +622,7 @@ export function blockShape(root) {
 		}
 		return true;
 	};
-	return element(root, true) && nodes >= 2 ? { slots, key } : null;
+	return element(root, true) && nodes >= 2 ? { slots, key, hasProps } : null;
 }
 
 /**
@@ -1061,6 +1087,8 @@ function walkPattern(node, parent, key, visitExpression) {
  * @property {any} node
  * @property {any} parent
  * @property {string} key
+ * @property {boolean} hasProps Any host attribute besides the key.
+ * @property {string} kinds One character per slot, uppercase for reactive slots.
  * @property {any} keyNode The root's `key` value, if any.
  * @property {{ node: any, container: any, name: string | null, reactive: boolean }[]} slots
  * Reactive slots claimed signal reads and become functions.
@@ -1068,7 +1096,7 @@ function walkPattern(node, parent, key, visitExpression) {
 
 /**
  * @typedef {object} AnalyzeOptions
- * @property {boolean} [hoist=true]
+ * @property {boolean | 'auto'} [hoist='auto']
  * @property {boolean} [hoistComponents=false]
  * @property {boolean} [signals=true]
  * @property {boolean} [hooks=false]
@@ -1093,7 +1121,7 @@ function walkPattern(node, parent, key, visitExpression) {
  * @returns {Plan}
  */
 export function analyze(program, code, options = {}) {
-	const { hoist = true, hoistComponents = false, signals = true, hooks = false, blocks: useBlocks = false } = options;
+	const { hoist = 'auto', hoistComponents = false, signals = true, hooks = false, blocks: useBlocks = false } = options;
 	const scope = moduleScope(program);
 
 	/** @type {Map<string, string>} */
@@ -1548,7 +1576,11 @@ export function analyze(program, code, options = {}) {
 			(node.type === 'JSXElement' || node.type === 'JSXFragment') &&
 			isStaticJSX(node, { hoistComponents, scope })
 		) {
-			hoists.push({ node, parent, key, wrap: rendersInPlace(node, ancestors) });
+			// Even when too small to cache, leave a static tree alone. There
+			// are no dynamic slots for the block or signal passes to optimize.
+			if (hoist === true || worthHoisting(node)) {
+				hoists.push({ node, parent, key, wrap: rendersInPlace(node, ancestors) });
+			}
 			return;
 		}
 
@@ -1566,6 +1598,7 @@ export function analyze(program, code, options = {}) {
 					parent,
 					key,
 					keyNode: shape.key,
+					hasProps: shape.hasProps,
 					slots: shape.slots.map(s => ({ ...s, scope: null }))
 				};
 				blockList.push(b);
@@ -2082,18 +2115,18 @@ export function analyze(program, code, options = {}) {
 		}
 	}
 
-	const blocks = blockList.map(({ node, parent, key, keyNode, slots }) => ({
-		node,
-		parent,
-		key,
-		keyNode,
-		slots: slots.map((/** @type {any} */ s) => ({
-			node: s.node,
-			container: s.container,
-			name: s.name,
-			reactive: !!s.scope && s.scope.claims > 0
-		}))
-	}));
+	const blocks = blockList.map(({ node, parent, key, keyNode, hasProps, slots }) => {
+		let kinds = '';
+		const classified = slots.map((/** @type {any} */ s) => {
+			// Classify slots once for both compilers. A reactive event reads
+			// its handler on fallback, while a reactive prop needs the binder.
+			const reactive = !!s.scope && s.scope.claims > 0;
+			const kind = s.name === null ? 't' : s.name.startsWith('on') ? 'e' : 'p';
+			kinds += reactive ? kind.toUpperCase() : kind;
+			return { node: s.node, container: s.container, name: s.name, reactive };
+		});
+		return { node, parent, key, keyNode, hasProps, kinds, slots: classified };
+	});
 
 	/**
 	 * Whether a function reads nothing that changes between renders, besides

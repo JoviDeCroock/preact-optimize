@@ -43,9 +43,6 @@ export function write(node, name, value, old, svg) {
 
 /** @type {(this: any) => void} */
 let notify;
-effect(function () {
-	notify = this.N;
-})();
 
 /** @type {any[]} */
 const queue = [];
@@ -74,6 +71,8 @@ function notifyDom() {
  */
 export function domEffect(fn) {
 	return effect(function () {
+		// Capture signals' notifier before replacing it on our first effect.
+		notify ||= this.N;
 		this.N = notifyDom;
 		fn();
 	});

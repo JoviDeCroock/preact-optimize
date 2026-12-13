@@ -204,7 +204,8 @@ describe('static hoisting', () => {
 			`export const stats = {};
 			export function Item() { return <li class="item">static</li>; }
 			export function App() { return <ul><Item /><Item /><Item /></ul>; }`,
-			'babel'
+			'babel',
+			{ hoist: true }
 		);
 		assert.match(code, /\$static/);
 		const root = container();

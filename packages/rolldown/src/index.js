@@ -11,7 +11,7 @@ const getLang = id => (/\.[cm]?tsx$/.test(id) ? 'tsx' : /\.[cm]?ts$/.test(id) ? 
 
 /**
  * @typedef {object} Options
- * @property {boolean} [hoist=true] Cache static JSX at module scope.
+ * @property {boolean | 'auto'} [hoist='auto'] Skip small static host trees by default.
  * @property {boolean} [hoistComponents=false] Also cache static trees that
  * contain component elements. Those components then only re-render from
  * their own state, context or signals, like `memo()` with constant props.
@@ -200,10 +200,10 @@ export default function preactOptimize(options = {}) {
 				pos = cut.end;
 			}
 			template += s.original.slice(pos, root.end);
-			const reactive = block.slots.flatMap((slot, i) => (slot.reactive ? [i] : []));
+			const attr = block.kinds.includes('P') ? `, ${helper('signals', '$attr')}` : '';
 			// Unused components can drop their templates.
 			templates.push(
-				`var ${name} = /* @__PURE__ */ ${helper('block', '$template')}(s => ${template}, [${reactive.join(', ')}]);\n`
+				`var ${name} = /* @__PURE__ */ ${helper('block', block.hasProps ? '$shape' : '$textShape')}(s => ${template}, "${root.openingElement.name.name}", "${block.kinds}"${attr});\n`
 			);
 
 			const container =

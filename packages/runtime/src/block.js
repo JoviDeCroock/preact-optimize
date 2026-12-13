@@ -1,8 +1,9 @@
 import { options } from 'preact';
-import preact from 'preact/package.json' with { type: 'json' };
+import manifest, * as preact from 'preact/package.json' with { type: 'json' };
 import { jsx } from 'preact/jsx-runtime';
 import { Signal, signal, untracked } from '@preact/signals';
-import { $attr, $text } from './signals.js';
+import { $text } from './signals.js';
+import { $attr, take } from './attrs.js';
 import { LEGACY } from './env.js';
 import { domEffect, now, setProp, write as writeProp } from './props.js';
 
@@ -32,7 +33,11 @@ import { domEffect, now, setProp, write as writeProp } from './props.js';
  * @typedef {object} Template
  * @property {(s: any[]) => any} fn The original JSX with `s[i]` for slot i.
  * @property {boolean[]} reactive Per slot, whether it is a function to track.
- * @property {string} [type] The root tag, once `fn` has run.
+ * @property {string} [type] The root tag.
+ * @property {typeof setProp} [setProp] Only templates with attributes need prop writers.
+ * @property {typeof writeProp} [writeProp]
+ * @property {typeof init} [init] Only templates emitted by previous compilers need discovery.
+ * @property {typeof $attr} [attr] Only reactive props need the attribute fallback.
  * @property {number[]} [text] Indices of text slots.
  * @property {number[]} [events] Indices of listener slots.
  * @property {import('@preact/signals').Signal<number>} epoch Read by every
@@ -65,7 +70,45 @@ import { domEffect, now, setProp, write as writeProp } from './props.js';
 export function $template(fn, reactive) {
 	const flags = [];
 	for (const i of reactive) flags[i] = true;
-	return { fn, reactive: flags, epoch: signal(0) };
+	return { fn, reactive: flags, epoch: signal(0), init, attr: $attr, setProp, writeProp };
+}
+
+/**
+ * The compiler knows the tag and slot kinds. Uppercase marks reactive slots.
+ * Only import the attribute binder when a prop needs it during fallback.
+ * @param {(s: any[]) => any} fn
+ * @param {string} type
+ * @param {string} kinds
+ * @param {typeof $attr} [attr]
+ * @returns {Template}
+ */
+export function $shape(fn, type, kinds, attr) {
+	const t = $textShape(fn, type, kinds);
+	t.attr = attr;
+	t.setProp = setProp;
+	t.writeProp = writeProp;
+	return t;
+}
+
+/**
+ * No prop writers, style normalization or event proxies when a bundle
+ * contains only text slots and bare elements.
+ * @param {(s: any[]) => any} fn
+ * @param {string} type
+ * @param {string} kinds
+ * @returns {Template}
+ */
+export function $textShape(fn, type, kinds) {
+	const text = [],
+		events = [],
+		reactive = [];
+	for (let i = 0; i < kinds.length; i++) {
+		const k = kinds[i];
+		if (k === 't' || k === 'T') text.push(i);
+		if (k === 'E') events.push(i);
+		if (k === k.toUpperCase()) reactive[i] = true;
+	}
+	return { fn, type, text, events, reactive, epoch: signal(0) };
 }
 
 /**
@@ -126,11 +169,9 @@ function init(/** @type {Template} */ t) {
  */
 export function $block(values, key) {
 	const t = /** @type {Template} */ (values[0]);
-	if (!t.type) {
-		// Enough markers for every slot, then learn the shape.
-		for (let i = markers.length; i < values.length; i++) marker(i);
-		init(t);
-	}
+	// Markers are also used when building the DOM template.
+	for (let i = markers.length; i < values.length - 1; i++) marker(i);
+	if (!t.type) t.init(t);
 	// The server (and render-to-string, which sets `options._skipEffects`,
 	// mangled `__s`) renders the original JSX.
 	if (!HAS_DOM || options.__s) return fallback(t, values, key);
@@ -170,6 +211,11 @@ function fallBack(/** @type {Template} */ t) {
  */
 export function $list(vnode, items, row, t, pure) {
 	if (HAS_DOM && !options.__s && !t.vnodes) {
+		// Keep the keyed reconciler reachable only from the list helper.
+		if (!clearList) {
+			install('__pol', reconcile, clear);
+			clearList = clear;
+		}
 		t.epoch.value;
 		if (pure && Array.isArray(items)) {
 			vnode.props.__pol = () => [items, row, t];
@@ -193,7 +239,7 @@ function fallback(/** @type {Template} */ t, /** @type {any[]} */ values, /** @t
 		const v = values[i];
 		const at = i - 1;
 		// A listener is read in render, which then re-renders when it changes.
-		s.push(!t.reactive[at] ? v : t.text.includes(at) ? $text(v) : t.events.includes(at) ? v() : $attr(v));
+		s.push(!t.reactive[at] ? v : t.text.includes(at) ? $text(v) : t.events.includes(at) ? v() : t.attr(v));
 	}
 	const vnode = t.fn(s);
 	vnode.key = key;
@@ -225,6 +271,7 @@ function build(t, doc, namespace) {
 	 * @param {number[]} path
 	 */
 	const applyProps = (given, el, path) => {
+		if (!t.setProp) return;
 		for (const name in given) {
 			if (name === 'children') continue;
 			const value = given[name];
@@ -233,7 +280,7 @@ function build(t, doc, namespace) {
 				slots[slot] = { path, name };
 				continue;
 			}
-			if (name[0] != 'o' || name[1] != 'n') setProp(el, name, value);
+			if (name[0] != 'o' || name[1] != 'n') t.setProp(el, name, value);
 			if (!carried(el, name)) fixed.push({ path, name, value });
 			else if (!path.length) props.push([name, value]);
 		}
@@ -319,7 +366,10 @@ function mount(dom, t) {
 
 // Preact 11.0 and 11.1 cleared handlers on unmount. 11.2 restored
 // bubbling through detached elements, as in 10.
-const clearsListeners = /^11\.[01]\./.test(preact.version);
+// Vite exposes a named version that lets it drop the rest of the manifest.
+// Native JSON modules only expose a default export. Import that directly
+// so Rolldown can also inline the property without bundling the manifest.
+const clearsListeners = /^11\.[01]\./.test(preact.version ?? manifest.version);
 
 /**
  * Stop a block's effect. On unmount, match Preact's listener lifetime.
@@ -345,9 +395,9 @@ function reset(/** @type {Element & { __pb?: Instance }} */ dom) {
 	const inst = dispose(dom);
 	inst.b.slots.forEach(({ path, name }, i) => {
 		// Only attribute slots sit on the root.
-		if (!path.length) setProp(dom, /** @type {string} */ (name), null, inst.old[i]);
+		if (!path.length) inst.t.setProp(dom, /** @type {string} */ (name), null, inst.old[i]);
 	});
-	for (const [name, value] of inst.b.props) setProp(dom, name, null, value);
+	for (const [name, value] of inst.b.props) inst.t.setProp(dom, name, null, value);
 	dom.textContent = '';
 }
 
@@ -362,11 +412,11 @@ function write(inst, i, value) {
 	const { name } = inst.b.slots[i];
 	const node = /** @type {any} */ (inst.nodes[i]);
 	if (name == 'value' || name == 'checked') {
-		writeProp(node, name, value, old);
+		inst.t.writeProp(node, name, value, old);
 	} else if (value === old) {
 		return;
 	} else if (name) {
-		setProp(node, name, value, old);
+		inst.t.setProp(node, name, value, old);
 	} else {
 		// Preact renders nothing for these, functions included.
 		node.data = value == null || typeof value == 'boolean' || typeof value == 'function' ? '' : value;
@@ -570,35 +620,37 @@ function clear(parent, unmount) {
 	}
 }
 
-/** @param {any} proto `Element.prototype` of a realm */
-function install(proto) {
-	Object.defineProperty(proto, '__pob', {
+/** @type {typeof clear} */
+let clearList;
+
+/** @type {Record<string, PropertyDescriptor>} */
+const setters = {};
+
+/**
+ * Register just the accessors used by the app. A new realm may acquire
+ * blocks and lists at different times, so look up each setter separately.
+ * @param {string} name
+ * @param {Function} update
+ * @param {Function} remove
+ */
+function install(name, update, remove) {
+	const descriptor = (setters[name] = {
 		configurable: true,
 		set(/** @type {any} */ payload) {
 			try {
-				if (typeof payload == 'function') patch(this, payload());
-				else reset(this);
+				if (typeof payload == 'function') update(this, payload());
+				else remove(this);
 			} catch (e) {
-				// Preact's `setProperty` swallows errors; rethrown from `diffed`.
+				// Preact's setProperty swallows errors. Rethrow from diffed.
 				this.__pe = [e];
 			}
 		}
 	});
-	Object.defineProperty(proto, '__pol', {
-		configurable: true,
-		set(/** @type {any} */ payload) {
-			try {
-				if (typeof payload == 'function') reconcile(this, payload());
-				else clear(this);
-			} catch (e) {
-				this.__pe = [e];
-			}
-		}
-	});
+	Object.defineProperty(Element.prototype, name, descriptor);
 }
 
 const HAS_DOM = typeof Element != 'undefined';
-if (HAS_DOM) install(Element.prototype);
+if (HAS_DOM) install('__pob', patch, reset);
 
 // `@preact/signals`, imported above, has installed its own hooks already.
 // A block setter runs after Preact has collected the existing children for
@@ -624,6 +676,9 @@ options.__b = vnode => {
 			if (props.__pob) {
 				const values = props.__pob();
 				vnode.props = fallback(values[0], values, vnode.key).props;
+				// Fallback may have installed the attribute hook during this
+				// very diff. Process the expanded root before signals sees it.
+				take?.(vnode);
 			} else {
 				const [items, row] = props.__pol();
 				const { __pol, ...rest } = props;
@@ -639,12 +694,12 @@ options.diffed = vnode => {
 	const dom = vnode.__e;
 	const props = vnode.props;
 	if (typeof vnode.type == 'string' && (props.__pob || props.__pol) && dom) {
-		if (!('__pob' in dom)) {
+		const name = props.__pob ? '__pob' : '__pol';
+		if (!(name in dom)) {
 			// An element from another document (an iframe, a popup), which
 			// Preact skipped the function-valued prop on.
-			install(dom.ownerDocument.defaultView.Element.prototype);
-			if (props.__pob) dom.__pob = props.__pob;
-			else dom.__pol = props.__pol;
+			Object.defineProperty(dom.ownerDocument.defaultView.Element.prototype, name, setters[name]);
+			dom[name] = props[name];
 		}
 		const error = dom.__pe;
 		if (error) {
@@ -661,7 +716,7 @@ const prevUnmount = /** @type {(vnode: any) => void} */ (options.unmount);
 options.unmount = vnode => {
 	if (typeof vnode.type == 'string') {
 		if (vnode.props.__pob && vnode.__e.__pb) dispose(vnode.__e, true);
-		else if (vnode.props.__pol) clear(vnode.__e, true);
+		else if (vnode.props.__pol) clearList(vnode.__e, true);
 	}
 	prevUnmount(vnode);
 };

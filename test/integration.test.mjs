@@ -19,7 +19,7 @@ export function App() {
 	stats.renders++;
 	const [text, setText] = useState('a');
 	return <main>
-		<h1 class="title">Static <em>header</em></h1>
+		<h1 class="title">Static <em><b>header</b></em></h1>
 		<p data-count={count.value}>{count.value} / {text}</p>
 		<button onClick={() => setText(text + '!')}>go</button>
 	</main>;
@@ -64,9 +64,26 @@ describe('vite 8', async () => {
 		await tick();
 		assert.equal(
 			root.innerHTML,
-			'<main><h1 class="title">Static <em>header</em></h1><p data-count="2">2 / a!</p><button>go</button></main>'
+			'<main><h1 class="title">Static <em><b>header</b></em></h1><p data-count="2">2 / a!</p><button>go</button></main>'
 		);
 		assert.equal(app.stats.renders, 1);
+	});
+
+	test('production blocks only need the Preact version from its package manifest', async () => {
+		const result = await build({
+			root: tmp,
+			configFile: false,
+			logLevel: 'silent',
+			plugins: [rolldownPlugin({ blocks: true })],
+			oxc: { jsx: JSX },
+			build: {
+				write: false,
+				rolldownOptions: { input: tmp + 'src/App.jsx', preserveEntrySignatures: 'strict' }
+			}
+		});
+		const chunk = [result].flat()[0].output[0];
+		assert.match(chunk.code, /__pob/);
+		assert.doesNotMatch(chunk.code, /preactjs\/preact|devDependencies/);
 	});
 
 	test('dev server runs the plugin before its JSX transform', async () => {

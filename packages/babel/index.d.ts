@@ -10,8 +10,8 @@ export interface OptimizeReport {
 }
 
 export interface PreactOptimizeOptions {
-	/** Cache static JSX at module scope. @default true */
-	hoist?: boolean;
+	/** Skip small host trees in auto mode. Pass true to cache every eligible tree. @default 'auto' */
+	hoist?: boolean | 'auto';
 	/** Also cache static trees containing component elements. @default false */
 	hoistComponents?: boolean;
 	/** Move render-time `.value` reads into their own reactive scopes. @default true */

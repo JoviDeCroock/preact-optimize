@@ -51,7 +51,7 @@ describe('module constants', () => {
 				</div>;
 			}`;
 		for (const via of ['babel', 'rolldown']) {
-			const { code: out } = await load(code, via);
+			const { code: out } = await load(code, via, { hoist: true });
 			assert.equal((out.match(/\$static\(/g) || []).length, 2, `${via}\n${out}`);
 		}
 		await equivalent(code, [
@@ -95,7 +95,7 @@ describe('syntax', () => {
 				const items = [1, 2] satisfies number[];
 				return <Box label="x"><span>{count.value! + items.length}</span><hr /></Box>;
 			}`;
-		const out = await rolldownTransform(code, 'entry.tsx');
+		const out = await rolldownTransform(code, 'entry.tsx', { hoist: true });
 		assert.match(out.code, /\$text\(\(\) => \(count\.value! \+ items\.length\)\)/);
 		assert.match(out.code, /<hr \/>/);
 		assert.match(out.code, /\$static\(\(\) => \(<hr \/>\), _v => \(_h1 = _v\)\)/);
@@ -106,7 +106,7 @@ describe('syntax', () => {
 			configFile: false,
 			presets: ['@babel/preset-typescript'],
 			parserOpts: { plugins: ['jsx'] },
-			plugins: [babelPlugin]
+			plugins: [[babelPlugin, { hoist: true }]]
 		});
 		assert.match(babel.code, /_\$text\(\(\) => count\.value!? \+ items\.length\)/);
 		assert.match(babel.code, /_\$static\(\(\) => <hr \/>, _v => _h = _v\)/);
@@ -125,7 +125,7 @@ describe('syntax', () => {
 
 	test('directives and hashbangs stay first', async () => {
 		const out = await rolldownTransform(
-			`#!/usr/bin/env node\n'use client';\nexport function App() { return <p>static</p>; }`,
+			`#!/usr/bin/env node\n'use client';\nexport function App() { return <div><p>static</p><hr /></div>; }`,
 			'entry.jsx'
 		);
 		assert.match(out.code, /^#!\/usr\/bin\/env node\n'use client';\nimport \{ \$static/);
@@ -140,7 +140,10 @@ describe('syntax', () => {
 	});
 
 	test('emits a source map', async () => {
-		const out = await rolldownTransform(`export function App() {\n  return <p>static</p>;\n}`, 'entry.jsx');
+		const out = await rolldownTransform(
+			`export function App() {\n  return <div><p>static</p><hr /></div>;\n}`,
+			'entry.jsx'
+		);
 		assert.ok(out.map, 'map');
 		assert.ok(out.map.mappings.length > 0);
 	});
@@ -205,7 +208,7 @@ describe('syntax', () => {
 			export function App() { return <div>{<b>static</b> && s.value}</div>; }`;
 		await equivalent(code, [m => (m.s.value = 2)]);
 		for (const via of ['babel', 'rolldown']) {
-			const { code: out } = await load(code, via);
+			const { code: out } = await load(code, via, { hoist: true });
 			// The hoist sits inside the hole even though both start at `<b>`.
 			assert.match(out, /\$text\(\(\) => \(+_h1? \|\|/, via);
 		}

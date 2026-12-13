@@ -2,7 +2,7 @@
 
 Compile-time JSX optimizations for Preact. It makes renders do less work without changing how you write components:
 
-- **Static hoisting**: JSX that can't change between renders is created once and reused. With `hoistComponents`, a static `<Card title="x" />` stops re-rendering when its parent does.
+- **Static hoisting**: Larger static JSX trees are created once and reused. With `hoistComponents`, a static `<Card title="x" />` stops re-rendering when its parent does.
 - **Signal holes**: a JSX expression that reads `.value` gets its own computed and binds straight to the DOM (text, attribute, or a self-re-rendering region for vnodes and lists). The component around it no longer re-renders when that signal changes.
 - **Hooks → signals** (opt-in): `useState`/`useReducer` state whose render-time reads can all move into holes is backed by a signal, so `setState` updates the DOM without re-rendering the component. `useMemo` becomes a computed, and memo, callback and effect dependency lists stop listing that state: effects re-run when the signal changes instead.
 
@@ -38,7 +38,7 @@ export default {
 
 | Option                | Default                         |                                                                                                      |
 | --------------------- | ------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `hoist`               | `true`                          | Cache static JSX at module scope                                                                     |
+| `hoist`               | `'auto'`                        | Cache static JSX at module scope                                                                     |
 | `hoistComponents`     | `false`                         | Also cache static trees that contain component elements                                              |
 | `signals`             | `true`                          | Turn `.value` reads in JSX into DOM bindings                                                         |
 | `hooks`               | `false`                         | Back `useState`/`useReducer` state with signals when no read needs the render                        |
@@ -99,6 +99,8 @@ function Counter() {
 `Counter` renders once. Clicking or typing updates the `<p>`, the `<input>` and the `Preview` region and nothing else.
 
 ### Static hoisting
+
+The default `hoist: 'auto'` caches a static tree with at least three JSX elements. Skipping smaller host trees saves a cache variable per tree and can eliminate the shared helper entirely. With `hoistComponents: true`, even one static component qualifies because it can do substantial work. Set `hoist: true` to cache every eligible tree or `hoist: false` to disable hoisting.
 
 An element is static when it has no spread, no `ref`, and only literal attributes and children. Module-level constants also count, so `<p>Count: {count}</p>` with a module `const count = signal(0)` is static, and so is `<button onClick={reset}>` with a module `function reset`. The cache is filled on first use rather than at module init, so hoisted component references don't hit TDZ errors or import cycles.
 
@@ -177,7 +179,7 @@ With `blocks: true`, a JSX tree made only of HTML elements, text and expressions
 becomes (with `hooks: true`, `selected` converted)
 
 ```jsx
-var _t = $template(
+var _t = $shape(
   s => (
     <tr class={s[0]}>
       <td class="col-md-1">{s[1]}</td>
@@ -186,11 +188,15 @@ var _t = $template(
       </td>
     </tr>
   ),
-  [0]
+  'tr',
+  'Ptet',
+  $attr
 );
 // ...
 $block([_t, () => (_selected.value === id ? 'danger' : ''), id, () => setSelected(id), label], id);
 ```
+
+The compiler records the root tag and one letter per slot (`p` for prop, `t` for text and `e` for event). Uppercase means the slot reads reactive state. This lets the runtime skip a template walk. Trees without attributes use `$textShape`, so bundles containing only those blocks can drop the prop writers. Only keyed lists pull in the list reconciler. Upgrade the runtime with the plugins. The runtime still supports the older `$template` output.
 
 `$block` returns a single `<tr>` vnode with no children. Preact creates and keys the root as usual. Its inside is cloned from the template once and never diffed: each render compares the slot values with the last ones and writes only the slots that changed. Slots that read signals become functions run by one effect per block, so selecting a row updates its `class` without rendering anything.
 
@@ -277,6 +283,8 @@ In the [js-framework-benchmark](https://github.com/krausest/js-framework-benchma
 - **Hydration**: Preact 11.0.1 core mis-hydrates adjacent _numeric_ text children (`<i>{0}{0}</i>` over server `<i>00</i>` becomes `000`). This happens without this plugin too; holes just make it more common.
 
 ## Check the cost in your app
+
+A text binding can ship without the attribute writer. The first live attribute binding installs the Preact hooks that keep attributes in sync. Bundle size therefore depends on which JSX the plugins transform and which dependencies your app already ships.
 
 From this checkout, run `pnpm bench:size /path/to/vite-app --budget 500` on a Vite 8 Preact client project with the runtime installed and the optimizer disabled in its config. This runs the project's Vite config four times with output writing disabled. It compares plain, default, hooks with component hoisting, and the same options with blocks. It sums independently compressed JavaScript chunks, including runtime helpers and lazy chunks. The budget is the allowed gzip increase over plain (default zero). The report picks the smallest build. Check interaction timings separately before trading bytes for faster updates.
 
