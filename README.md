@@ -133,6 +133,8 @@ Attribute holes go through `$attr`, whose computed preact-optimize binds itself 
 
 - **If it read none** (e.g. `field.value` on a plain object), the plain value is returned and behaviour is unchanged.
 
+During `preact-render-to-string` (`options._skipEffects`) `$hole`, `$attr` and `$derive` just run `fn` and return its value: a server render never updates, and a computed per hole plus the component `@preact/signals` renders for it would cost more than the render itself.
+
 A fresh computed per render is intentional: the closure captures that render's props and state, and the component re-renders (and recreates the hole) whenever those change. Because the computed can re-run after the render returns, a hole keeps its reads in render when they could see a different value by then: a local that is reassigned anywhere (`let total = 0; ... total += x`, `var` loop counters) or has a property assigned or deleted (`o.v = 1`; refs excepted), and a module binding that is not a constant. Writing `.value` (`draft.value = e.target.value`, `model.selected.value = id`) is taken to be a signal write, which the hole follows anyway, unless the name is also declared somewhere in the file with something other than a hook call, `signal()`/`computed()` or another binding (`const o = { value: 1 }`, `const o = makeBox()`), which could be a new object every render.
 
 Holes in child position go through `$text`, which hands `NaN` and BigInts to `@preact/signals` as strings: its text binding renders falsy values other than `0` as nothing, where Preact renders `NaN` and `0n`.

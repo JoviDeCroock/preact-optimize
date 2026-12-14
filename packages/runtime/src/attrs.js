@@ -15,6 +15,8 @@ import { domEffect, write } from './props.js';
  * @returns {T}
  */
 export function $attr(fn) {
+	// Server renders never update: write the value as is.
+	if (options.__s) return fn();
 	const c = computed(fn);
 	const value = c.peek();
 	if (!c.s) return value;

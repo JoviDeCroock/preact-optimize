@@ -663,6 +663,40 @@ export function Icon() { return <svg><g><path d="M0" /></g><g><path d="M1" /></g
 		assert.equal(out.rolldown, out.none);
 	});
 
+	test('server renders run holes as plain expressions', async () => {
+		const { renderToString } = await import('preact-render-to-string');
+		const { options } = await import('preact');
+		const code = `import { signal } from '@preact/signals';
+			import { useState } from 'preact/hooks';
+			const count = signal(2);
+			export function App() {
+				const [n] = useState(3);
+				const doubled = count.value * 2;
+				return <p title={count.value + 'x'}>{count.value} {doubled} {n}<b>{doubled > 2 ? <i>big</i> : null}</b></p>;
+			}`;
+		const out = {};
+		for (const via of VARIANTS) {
+			const { module, code: compiled } = await load(code, via, { hooks: true });
+			if (via !== 'none') assert.match(compiled, /\$attr\(/, via);
+			if (via !== 'none') assert.match(compiled, /\$derive\(/, via);
+			const prev = options.__b;
+			let components = 0;
+			options.__b = vnode => {
+				if (typeof vnode.type == 'function') components++;
+				prev?.(vnode);
+			};
+			try {
+				out[via] = [renderToString(h(module.App, null)), components];
+			} finally {
+				options.__b = prev;
+			}
+		}
+		// No computed per hole, so no extra component rendering it.
+		assert.deepEqual(out.none, ['<p title="2x">2 4 3<b><i>big</i></b></p>', 1]);
+		assert.deepEqual(out.babel, out.none);
+		assert.deepEqual(out.rolldown, out.none);
+	});
+
 	test('runtime modules survive pure-getter minification and plain bundlers', async () => {
 		const { parseSync } = await import('@babel/core');
 		const { readdirSync, readFileSync } = await import('node:fs');

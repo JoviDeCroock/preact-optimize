@@ -16,3 +16,4 @@ Fixes for issues found by running the plugins over hypothesis, uppy, instantsear
 - `<Fragment>` imported from Preact is treated like `<>`, so one component prop no longer turns its whole return into a hole.
 - `hooks`: a `useMemo` whose dependencies hold no converted state or signal stays a memo instead of becoming a computed that wraps its readers in holes.
 - `report` counts reads in class components' `render()`.
+- Server renders evaluate holes directly instead of creating a computed (and a `@preact/signals` text component) per hole, which made render-to-string with `hooks` 2–7× slower than the untransformed code.
