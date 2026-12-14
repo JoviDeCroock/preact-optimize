@@ -36,6 +36,8 @@ export default {
 
 `signals`, `hooks` and `blocks` need `@preact/signals` installed. When using Preact 11.3, use a single copy of `@preact/signals` 2.12 or later and `preact-render-to-string` 6.8.4 or later for SSR. Older builds can fail to recognize Preact’s newer vnode marker.
 
+The runtime is ESM only. A build that emits CommonJS should bundle `preact-optimize` together with `preact` rather than leave `require('preact-optimize/...')` external: Node can only load it through `require(esm)` (20.19+, 22.12+), and the runtime would then import Preact's ESM build while your code uses its CommonJS one.
+
 | Option                | Default                         |                                                                                                      |
 | --------------------- | ------------------------------- | ---------------------------------------------------------------------------------------------------- |
 | `hoist`               | `'auto'`                        | Cache static JSX at module scope                                                                     |
@@ -117,6 +119,12 @@ A hole is a JSX expression in a _bindable position_ that reads `.value` while re
 
 Children of components are left alone, since a component may inspect `props.children`. Expressions that write, `await`, `yield` or call hooks are left alone too.
 
+Not every `.value` is a signal. A read stays in render when its object is plainly something else: the same object has another property read off it anywhere in its scope (`option.label` next to `option.value`, `size.unit` next to `size.value`; signals only have `value`, `peek`, `subscribe` and the like), it is an element (`ref.current.value`, `e.target.value`), or it is a class component's instance field that is never assigned from a call (`this.inputEl.value`). Leaving such a read in render is always correct; binding it would only allocate computeds and pull in `@preact/signals`.
+
+Only functions that render count as components: a capitalized function or binding, possibly through `memo()`, `forwardRef()` or another plain call, and an anonymous default export that contains JSX. Callbacks passed to method calls (`schema.refine(v => v.value > 0)`) are never rewritten.
+
+`<Fragment>` imported from `preact` (or `preact/compat`, `react`) is treated like `<>`. With a classic `/** @jsx h */` pragma whose factory isn't a module binding (`({ createElement }) => <svg />`), nothing in the file is hoisted or compiled to a block, since every caller may pass a different factory.
+
 `$hole(fn)` evaluates `fn` once in its own computed, without tracking:
 
 - **If it read signals**, the computed is returned and `@preact/signals` binds it. Text and attributes update in place. For vnode and array values, the `ReactiveTextNode` re-renders only that region.
@@ -124,6 +132,8 @@ Children of components are left alone, since a component may inspect `props.chil
 Attribute holes go through `$attr`, whose computed preact-optimize binds itself instead of `@preact/signals`, writing after the render pass the way Preact's diff would: `null`, `undefined` and `false` remove the attribute (signals would write `"null"` to `title`, `id` or `href`), attribute-only names (`width`, `height`, `href`, `role`, `tabIndex`, `download`...) and SVG attributes are set as attributes, and `value`/`checked` are compared against the live DOM.
 
 - **If it read none** (e.g. `field.value` on a plain object), the plain value is returned and behaviour is unchanged.
+
+During `preact-render-to-string` (`options._skipEffects`) `$hole`, `$attr` and `$derive` just run `fn` and return its value: a server render never updates, and a computed per hole plus the component `@preact/signals` renders for it would cost more than the render itself.
 
 A fresh computed per render is intentional: the closure captures that render's props and state, and the component re-renders (and recreates the hole) whenever those change. Because the computed can re-run after the render returns, a hole keeps its reads in render when they could see a different value by then: a local that is reassigned anywhere (`let total = 0; ... total += x`, `var` loop counters) or has a property assigned or deleted (`o.v = 1`; refs excepted), and a module binding that is not a constant. Writing `.value` (`draft.value = e.target.value`, `model.selected.value = id`) is taken to be a signal write, which the hole follows anyway, unless the name is also declared somewhere in the file with something other than a hook call, `signal()`/`computed()` or another binding (`const o = { value: 1 }`, `const o = makeBox()`), which could be a new object every render.
 
@@ -138,7 +148,7 @@ A `const` (or never-reassigned `let`) in a component body whose initializer read
 With `hooks: true`, `const [x, setX] = useState(...)` (or `useReducer`) is backed by a signal when every read of `x` while rendering can move out of render:
 
 - **Into a hole or derived value**, which reads `_x.value`.
-- **Into a dependency list**: `useMemo(fn, [x])` becomes `$useMemo(fn, [], [_x])`, a computed that recomputes when `_x` changes. `useEffect(fn, [x])` becomes `$useEffect(fn, [], [_x])`, which re-runs the latest render's callback (cleanup first) after the DOM has updated, the way a re-render would have. `useCallback(fn, [x])` just drops `x`; the callback reads the signal when called.
+- **Into a dependency list**: `useMemo(fn, [x])` becomes `$useMemo(fn, [], [_x])`, a computed that recomputes when `_x` changes. `useEffect(fn, [x])` becomes `$useEffect(fn, [], [_x])`, which re-runs the latest render's callback (cleanup first) after the DOM has updated, the way a re-render would have. `useCallback(fn, [x])` just drops `x`; the callback reads the signal when called. A memo whose dependencies hold no converted state or signal (`useMemo(fn, [props.items])`) stays a memo: it can only change when its component renders anyway.
 
 Functions created during render (handlers, effect callbacks, cleanups, memo callbacks) start with a snapshot, `const x = _x.value`. A closure therefore sees one value per call, like it saw one value per render: a `setTimeout` scheduled from a handler still logs the value from when the handler ran, and code after `setX()` in the same handler still sees the previous value. Writes commit right away, so updater functions compose as with hooks, and a hole re-rendering a child is queued before Preact's render pass: a handler that sets a child's hook state and its parent's converted state renders the child once, with both.
 
@@ -152,6 +162,8 @@ State stays a hook when a read can't move. The `report` option and the plan's di
 | `hook-closure`          | `useCallback(() => x, [])` (React keeps the stale closure)                                                                                                                                                                                                              |
 | `escaping-closure`      | a function reading `x` goes somewhere other than a call, a host element prop, an `on*`/`ref` component prop or a hook: a render prop (`renderItem={it => ... x ...}`), a dependency list (`useEffect(load, [load])` with `load` a callback reading `x`), a subscription |
 | `control-flow`          | `if (x) return null`                                                                                                                                                                                                                                                    |
+| `unsafe-expression`     | the read sits in an expression that can't run again later: it writes, awaits, yields or calls a hook                                                                                                                                                                    |
+| `returned-value`        | a custom hook returns it (`return [open, setOpen]`), so its caller reads it                                                                                                                                                                                             |
 | `local-binding`         | `let y = x; y++`                                                                                                                                                                                                                                                        |
 | `reassigned`            | the state name is assigned, or used as a JSX tag                                                                                                                                                                                                                        |
 | `outside-function-body` | a parameter default or class field reads it, so there is no body to snapshot in                                                                                                                                                                                         |

@@ -335,7 +335,8 @@ describe('signal holes', () => {
 			const Obj = { method() { return <s>{s.value}</s>; } };
 			s.value;
 			class Comp extends Component { render() { return <em>{s.value}</em>; } }`);
-		assert.deepEqual(stats, { reads: 4, moved: 4 });
+		// The default export, Memo, Wrapped, Paren and the class's render().
+		assert.deepEqual(stats, { reads: 5, moved: 5 });
 		assert.ok(wraps.includes('hole: s.value'));
 	});
 
@@ -725,5 +726,148 @@ describe('blocks and lists', () => {
 			/\[class~: row\.id === selected \? 'on' : '', onClick: \(\) => setSelected\(row\.id\), text: row\.label\] key row\.id$/
 		);
 		assert.deepEqual(lists, [`rows pure: ${blocks[1].split(' [')[0]}`]);
+	});
+});
+
+// From running the plugins over hypothesis, uppy, instantsearch.js, posthog-js,
+// formbricks and squoosh.
+describe('real apps, second round', () => {
+	const SIG = `import { signal } from '@preact/signals';\nconst s = signal(0);\n`;
+
+	test('callbacks passed to calls are not components', () => {
+		const { wraps, bindings, stats } = plan(`import { z } from 'zod';
+			export const ZPositive = z.object({ value: z.number() }).refine(v => { const ok = v.value > 0; return ok; });
+			export const ZBig = z.object({ value: z.bigint() }).transform(v => v.value);
+			export const Rows = rows.map(row => row.value);
+			export default function (input) { const doubled = input.value * 2; return doubled; }`);
+		assert.deepEqual(wraps, []);
+		assert.deepEqual(bindings, []);
+		assert.deepEqual(stats, { reads: 0, moved: 0 });
+	});
+
+	test('wrappers still mark components', () => {
+		const { wraps } = plan(`${SIG}import { memo, forwardRef } from 'preact/compat';
+			const A = memo(() => <p>{s.value}</p>);
+			const B = preact.memo(function () { return <i>{s.value}</i>; });
+			const C = withRouter(forwardRef((props, ref) => <b ref={ref}>{s.value}</b>));
+			export default () => <u>{s.value}</u>;`);
+		assert.equal(wraps.length, 4);
+	});
+
+	test('plain objects with a value field are not signals', () => {
+		const { wraps, stats } = plan(`import { useState, useRef } from 'preact/hooks';
+			export function Select({ options, selectedOption, size }) {
+				const selected = selectedOption ?? options[0];
+				const [format] = useState(options[0]);
+				const [draft, setDraft] = useState({ value: '' });
+				const ref = useRef();
+				const pretty = size && prettyBytes(size);
+				return (
+					<div>
+						<select>{options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</select>
+						<p class={selected.value === format.value ? 'same' : ''}>{selected.display}{format.title}</p>
+						{pretty ? <span>{pretty.value}<b>{pretty.unit}</b></span> : null}
+						<input value={ref.current ? ref.current.value : ''} />
+						<input value={draft.value} onInput={e => setDraft({ value: e.currentTarget.value })} />
+					</div>
+				);
+			}`);
+		assert.deepEqual(wraps, []);
+		assert.deepEqual(stats, { reads: 0, moved: 0 });
+	});
+
+	test('signals on a plain object still bind', () => {
+		const { wraps } = plan(`export function Todo({ todo, store }) {
+				store.load();
+				return <li class={todo.done.value ? 'done' : ''}>{todo.text.value} {store.count.value} {todo.id}</li>;
+			}`);
+		assert.deepEqual(wraps, [
+			"hole: todo.done.value ? 'done' : ''",
+			'hole: todo.text.value',
+			'hole: store.count.value'
+		]);
+	});
+
+	test('class fields that are elements are not signals', () => {
+		const code = `import { signal } from '@preact/signals';
+			export const outside = () => this.inputEl.value;
+			export class Range extends Component {
+				inputEl;
+				count = signal(0);
+				constructor() { super(); this.other = signal(1); }
+				render({ value }, state) {
+					const text = state.focused ? this.inputEl.value : value;
+					const other = function () { return this.inputEl.value; };
+					return <p><input value={text} ref={el => (this.inputEl = el)} />{this.count.value}{this.other.value}{this.props.sig.value}</p>;
+				}
+			}`;
+		const { wraps, stats } = plan(code);
+		assert.deepEqual(wraps, ['hole: this.count.value', 'hole: this.other.value', 'hole: this.props.sig.value']);
+		assert.deepEqual(stats, { reads: 3, moved: 3 });
+	});
+
+	test('an imported Fragment renders its children in place', () => {
+		const { wraps } = plan(`${SIG}import { Fragment } from 'preact';
+			export function App() { return <Fragment><Bottom disabled={s.value > 1} /><p>{s.value}</p></Fragment>; }`);
+		assert.deepEqual(wraps, ['element: <Bottom disabled={s.value > 1} />', 'hole: s.value']);
+	});
+
+	test('a JSX factory bound by a parameter is never hoisted', () => {
+		for (const options of [{ hoist: true, hoistComponents: true }, { blocks: true }]) {
+			const { hoists, blocks } = plan(
+				`/** @jsx createElement */
+				export function createIcon({ createElement }) { return () => <svg><g><path d="M0" /></g></svg>; }`,
+				options
+			);
+			assert.deepEqual([hoists, blocks], [[], []]);
+		}
+		const { hoists } = plan(
+			`/** @jsx h */
+			import { h } from 'preact';
+			export function Icon() { return <svg><g><path d="M0" /></g></svg>; }`,
+			{ hoist: true }
+		);
+		assert.equal(hoists.length, 1);
+	});
+
+	test('a memo of props alone stays a memo', () => {
+		const { bindings, deps } = plan(
+			`import { useMemo, useState } from 'preact/hooks';
+			import { signal } from '@preact/signals';
+			const s = signal(0);
+			export function Q({ items }) {
+				const [q, setQ] = useState('');
+				const list = useMemo(() => items.filter(Boolean), [items]);
+				const hits = useMemo(() => items.filter(i => i.includes(q)), [items, q]);
+				const total = useMemo(() => s.peek() + items.length, [items, s.value]);
+				return <div><ul>{list.map(i => <li>{i}</li>)}</ul><p>{hits.length} {total}</p><input value={q} onInput={e => setQ(e.currentTarget.value)} /></div>;
+			}`,
+			{ hooks: true }
+		);
+		assert.deepEqual(
+			bindings.map(b => b.split(' (')[0]),
+			['useState q', 'useMemo hits', 'useMemo total']
+		);
+		assert.deepEqual(deps, ['useMemo [items] <- q', 'useMemo [items, s] <- s']);
+	});
+
+	test('a list row reading an element value is not pure', () => {
+		const { lists } = plan(
+			`import { useRef } from 'preact/hooks';
+			export function App({ rows }) {
+				const ref = useRef();
+				return (
+					<div>
+						<ul>{rows.map(row => <li key={row.id}>{row.value}<b /></li>)}</ul>
+						<ol>{rows.map(row => <li key={row.id}>{ref.current ? ref.current.value : row.id}<b /></li>)}</ol>
+					</div>
+				);
+			}`,
+			{ blocks: true }
+		);
+		assert.deepEqual(
+			lists.map(l => l.split(':')[0]),
+			['rows pure', 'rows impure']
+		);
 	});
 });

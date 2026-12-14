@@ -17,11 +17,17 @@ import { LEGACY } from './env.js';
  * render's props and state, and the component re-renders (and recreates the
  * hole) whenever those change.
  *
+ * Server renders (`options._skipEffects`, mangled `__s`, set by
+ * preact-render-to-string) never update, so the expression just runs: the
+ * computed, and the component @preact/signals renders for it, would cost
+ * more than the render itself.
+ *
  * @template T
  * @param {() => T} fn
  * @returns {T}
  */
 export function $hole(fn) {
+	if (options.__s) return fn();
 	const c = computed(fn);
 	const value = c.peek();
 	// `_sources` (mangled `s`) is the head of the computed's dependency list.
@@ -54,6 +60,8 @@ export function $text(fn) {
  * @param {() => T} fn
  */
 export function $derive(fn) {
+	// Read through `.value` like the computed; server renders never update.
+	if (options.__s) return { value: fn() };
 	const c = computed(fn);
 	// Evaluate where the declaration was, like the initializer it replaces.
 	c.peek();
@@ -136,7 +144,7 @@ export function $useMemo(fn, deps, sources = []) {
 	return useMemo(
 		() =>
 			computed(() => {
-				for (const source of sources) source.value;
+				for (const source of sources) source.valueOf();
 				return fn();
 			}),
 		deps
@@ -204,7 +212,7 @@ function useReactiveEffect(hook, layout, fn, deps, sources) {
 			cleanup = latest.fn();
 		};
 		const dispose = effect(() => {
-			for (const source of latest.sources.value) source.value;
+			for (const source of latest.sources.value) source.valueOf();
 			if (!pending) {
 				pending = true;
 				afterUpdate(layout, run);

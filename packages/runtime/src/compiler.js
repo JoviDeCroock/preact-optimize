@@ -22,6 +22,19 @@ const FUNCTION_TYPES = new Set([
 const HOOK_SOURCES = new Set(['preact/hooks', 'preact/compat', 'react']);
 const SIGNAL_SOURCES = /^@preact\/signals(?:-core|-react)?$/;
 
+/**
+ * What a signal has besides `.value`. Reading any other property off an
+ * object means it is a plain object, so its `.value` is plain data.
+ */
+const SIGNAL_MEMBERS =
+	/^(?:_.*|value|peek|subscribe|valueOf|toString|toJSON|brand|name|watched|unwatched|constructor)$/;
+/** `.value` read off these is an element's (a ref, an event target). */
+const ELEMENT_HOLDERS = new Set(['current', 'target', 'currentTarget', 'srcElement']);
+/** Class instance fields that hold what a component renders from. */
+const INSTANCE_INPUTS = new Set(['props', 'state', 'context']);
+/** Wrappers a component is commonly declared through: `memo(function () {})`. */
+const COMPONENT_WRAPPERS = new Set(['memo', 'forwardRef']);
+
 /** Keys holding type-only or positional data that never evaluates. */
 const SKIP_KEYS = new Set([
 	'loc',
@@ -824,12 +837,23 @@ export function isBindableAttribute(attr) {
  * of a host element or fragment, or a bindable host attribute.
  * @param {any} parent the container's parent
  * @param {any} opening the opening element, when `parent` is an attribute
+ * @param {Set<string>} [fragments] local names of an imported `Fragment`
  */
-export function isBindablePosition(parent, opening) {
+export function isBindablePosition(parent, opening, fragments) {
 	if (parent.type === 'JSXFragment') return true;
-	if (parent.type === 'JSXElement') return isHostName(parent.openingElement.name);
+	if (parent.type === 'JSXElement') return isHostName(parent.openingElement.name) || isFragment(parent, fragments);
 	// The only other container parent is an attribute.
 	return isHostName(opening.name) && isBindableAttribute(parent);
+}
+
+/**
+ * Whether `element` is `<Fragment>` with `Fragment` imported from Preact.
+ * @param {any} element
+ * @param {Set<string>} [fragments] its local names
+ */
+function isFragment(element, fragments) {
+	const name = element.openingElement.name;
+	return !!fragments && name.type === 'JSXIdentifier' && fragments.has(name.name);
 }
 
 /** @param {any} element */
@@ -849,12 +873,37 @@ function hasKey(element) {
 function isComponent(fn, ancestors) {
 	if (fn.id) return /^[A-Z]/.test(fn.id.name);
 	// Skip wrapper calls and parentheses; the Program always ends the walk.
+	// Only plain calls (`memo(fn)`, `withRouter(fn)`) and `X.memo`/`X.forwardRef`
+	// wrap a component: `z.object().refine(fn)` or `list.map(fn)` don't.
 	let i = ancestors.length - 1;
-	while (isCall(ancestors[i]) || ancestors[i].type === 'ParenthesizedExpression') i--;
+	let child = fn;
+	while (isCall(ancestors[i]) || ancestors[i].type === 'ParenthesizedExpression') {
+		const node = ancestors[i--];
+		if (!wraps(node, child)) return false;
+		child = node;
+	}
 	const node = ancestors[i];
 	return (
-		node.type === 'ExportDefaultDeclaration' ||
+		// An anonymous default export is only taken for a component when it
+		// renders JSX: a default-exported helper returns plain values.
+		(node.type === 'ExportDefaultDeclaration' && hasJSX(fn)) ||
 		(node.type === 'VariableDeclarator' && node.id.type === 'Identifier' && /^[A-Z]/.test(node.id.name))
+	);
+}
+
+/**
+ * Whether `node` hands `child` on as a component: parentheses, a plain call
+ * (`memo(fn)`, `withRouter(fn)`) or `X.memo(fn)`/`X.forwardRef(fn)`.
+ * @param {any} node
+ * @param {any} child
+ */
+function wraps(node, child) {
+	const callee = unwrap(node.callee);
+	return (
+		node.type === 'ParenthesizedExpression' ||
+		(node.arguments.includes(child) &&
+			(callee.type === 'Identifier' ||
+				(isMemberLike(callee) && !callee.computed && COMPONENT_WRAPPERS.has(callee.property.name))))
 	);
 }
 
@@ -1121,8 +1170,31 @@ function walkPattern(node, parent, key, visitExpression) {
  * @returns {Plan}
  */
 export function analyze(program, code, options = {}) {
-	const { hoist = 'auto', hoistComponents = false, signals = true, hooks = false, blocks: useBlocks = false } = options;
+	const { hoistComponents = false, signals = true, hooks = false } = options;
+	let { hoist = 'auto', blocks: useBlocks = false } = options;
 	const scope = moduleScope(program);
+	// A classic `@jsx` factory that isn't a module binding (a parameter, as in
+	// `({ createElement }) => <svg />`) differs per call: a tree cached at
+	// module scope would be the first caller's, and a template can't see it.
+	for (const pragma of code.matchAll(/@jsx(?:Frag)?\s+([\w$]+)/g)) {
+		if (!scope.bindings.has(pragma[1])) hoist = useBlocks = false;
+	}
+	/** Local names of `Fragment`, which renders its children like `<>` does. */
+	const fragments = new Set();
+	/** Local names of `useState` and `useReducer`, whatever the options. */
+	const stateHooks = new Set(['useState', 'useReducer']);
+	for (const [local, binding] of scope.bindings) {
+		if (binding.kind === 'import' && HOOK_SOURCES.has(binding.source) && stateHooks.has(binding.imported)) {
+			stateHooks.add(local);
+		}
+		if (
+			binding.kind === 'import' &&
+			binding.imported === 'Fragment' &&
+			/^(?:preact(?:\/compat)?|react)$/.test(binding.source)
+		) {
+			fragments.add(local);
+		}
+	}
 
 	/** @type {Map<string, string>} */
 	const hookLocals = new Map();
@@ -1284,6 +1356,88 @@ export function analyze(program, code, options = {}) {
 			if (lexical[i].has(name)) return lexical[i].get(name);
 		}
 		return null;
+	};
+
+	/** Ids for lexical scopes and class bodies, to key member paths by binding. */
+	const ids = new WeakMap();
+	/** @param {object} o */
+	const idOf = o => {
+		if (!ids.has(o)) ids.set(o, ids.size + 1);
+		return ids.get(o);
+	};
+	/** Class bodies by the instance fields assigned from a call (maybe a signal). */
+	const callFields = new WeakMap();
+	/** @param {any} body */
+	const fieldsOf = body => {
+		if (!callFields.has(body)) {
+			const names = new Set();
+			const walk = (/** @type {any} */ n) => {
+				const value = n.type === 'AssignmentExpression' ? n.right : n.value;
+				const target =
+					n.type === 'AssignmentExpression'
+						? isMemberLike(n.left) && unwrap(n.left.object).type === 'ThisExpression' && n.left.property
+						: (n.type === 'ClassProperty' || n.type === 'PropertyDefinition') && n.key;
+				if (target && !n.computed && target.type === 'Identifier' && value && isCall(unwrap(value))) {
+					names.add(target.name);
+				}
+				eachChild(n, walk);
+			};
+			walk(body);
+			callFields.set(body, names);
+		}
+		return callFields.get(body);
+	};
+	/**
+	 * A key for a member path (`a`, `a.b.c`, `this.x`) naming the binding its
+	 * root resolves to, or `null` for other expressions.
+	 * @param {any} node
+	 */
+	const pathKey = node => {
+		let path = '';
+		node = unwrap(node);
+		while (isMemberLike(node) && !node.computed && node.property.type === 'Identifier') {
+			path = '.' + node.property.name + path;
+			node = unwrap(node.object);
+		}
+		if (node.type === 'Identifier') {
+			let at = lexical.length - 1;
+			while (at >= 0 && !lexical[at].has(node.name)) at--;
+			return (at < 0 ? 0 : idOf(lexical[at])) + ':' + node.name + path;
+		}
+		if (node.type === 'ThisExpression') {
+			const body = thisClass();
+			return body ? idOf(body) + ':this' + path : null;
+		}
+		return null;
+	};
+	/** The class body `this` refers to at the current node, if any. */
+	const thisClass = () => {
+		for (let i = ancestors.length - 1; i >= 0; i--) {
+			const a = ancestors[i];
+			if (a.type === 'ClassBody') return a;
+			if (isFunction(a) && a.type !== 'ArrowFunctionExpression' && !a.type.endsWith('Method')) {
+				if (ancestors[i - 1].type !== 'MethodDefinition') return null;
+			}
+		}
+		return null;
+	};
+	/** Member paths something other than signal API is read off. */
+	const plainPaths = new Set();
+	/**
+	 * Whether `obj.value` is known not to read a signal: the object is an
+	 * element (`ref.current`, `e.target`) or a class instance field that is
+	 * never assigned from a call. Other paths are checked after the walk,
+	 * once every member read off them is known.
+	 * @param {any} obj
+	 */
+	const plainObject = obj => {
+		obj = unwrap(obj);
+		if (!isMemberLike(obj) || obj.computed) return false;
+		if (ELEMENT_HOLDERS.has(obj.property.name)) return true;
+		const root = unwrap(obj.object);
+		if (root.type !== 'ThisExpression' || INSTANCE_INPUTS.has(obj.property.name)) return false;
+		const body = thisClass();
+		return !!body && !fieldsOf(body).has(obj.property.name);
 	};
 
 	/** @param {Set<string>} names @param {Map<string, any>} [bound] */
@@ -1609,6 +1763,16 @@ export function analyze(program, code, options = {}) {
 			}
 		}
 
+		if (
+			isMemberLike(node) &&
+			!node.computed &&
+			node.property.type === 'Identifier' &&
+			!SIGNAL_MEMBERS.test(node.property.name)
+		) {
+			const path = pathKey(node.object);
+			if (path) plainPaths.add(path);
+		}
+
 		const savedChain = chain;
 		const savedFrame = frame;
 		const savedFn = fnNode;
@@ -1628,6 +1792,8 @@ export function analyze(program, code, options = {}) {
 				node,
 				frame,
 				chain,
+				plain: plainObject(node.object),
+				path: pathKey(node.object),
 				ancestors: ancestors.slice(),
 				// `[sig.value]` in a memo/effect dependency list can become a
 				// tracked source when `sig` is a plain path.
@@ -1742,7 +1908,7 @@ export function analyze(program, code, options = {}) {
 				node.type === 'JSXExpressionContainer' &&
 				node.expression.type !== 'JSXEmptyExpression' &&
 				!listContainers.has(node) &&
-				isBindablePosition(parent, opening)
+				isBindablePosition(parent, opening, fragments)
 			) {
 				enter({
 					kind: 'hole',
@@ -1754,7 +1920,9 @@ export function analyze(program, code, options = {}) {
 			} else if (
 				node.type === 'JSXElement' &&
 				key === 'children' &&
-				(parent.type === 'JSXFragment' || (parent.type === 'JSXElement' && isHostName(parent.openingElement.name))) &&
+				(parent.type === 'JSXFragment' ||
+					(parent.type === 'JSXElement' &&
+						(isHostName(parent.openingElement.name) || isFragment(parent, fragments)))) &&
 				!hasKey(node)
 			) {
 				enter({ kind: 'element', node, parent, key });
@@ -1772,6 +1940,12 @@ export function analyze(program, code, options = {}) {
 		if (node.type === 'JSXOpeningElement') opening = node;
 
 		if (node.type === 'VariableDeclarator') {
+			// State is data: `const [draft] = useState({ value: '' })` holds no signal.
+			const first = node.id.type === 'ArrayPattern' && node.init && node.id.elements[0];
+			const init = first && unwrap(node.init);
+			if (first && first.type === 'Identifier' && isCall(init) && stateHooks.has(calleeName(init))) {
+				plainPaths.add(pathKey(first));
+			}
 			walkPattern(node.id, node, 'id', (expr, p, k) => visit(expr, p, k, null, depth));
 			const c = node.id.type === 'Identifier' && resolve(node.id.name);
 			if (node.init) {
@@ -1827,6 +2001,17 @@ export function analyze(program, code, options = {}) {
 	};
 
 	visit(program, null, '', null, 0);
+
+	// `.value` off an object that something other than signal API is read off
+	// (`option.label`, `size.unit`) is plain data: binding it would only
+	// allocate computeds and pull in `@preact/signals`. Such reads stay in
+	// render, which is correct either way.
+	/** @type {any[]} */
+	const plainReads = [];
+	for (let i = valueReads.length; i--;) {
+		const read = valueReads[i];
+		if (read.plain || (read.path && plainPaths.has(read.path))) plainReads.push(...valueReads.splice(i, 1));
+	}
 
 	// Claim reads with the innermost safe scope; drop candidates with an
 	// unclaimed render-time read; repeat until stable.
@@ -1929,6 +2114,19 @@ export function analyze(program, code, options = {}) {
 		if (readsRef.has(c.frame)) block(c, 'render-reads-ref');
 	}
 
+	/** Whether a dependency of `owner` is a converted value or a signal. @param {any} owner */
+	const hasSource = owner =>
+		owner.deps.elements.some(
+			(/** @type {any} */ el) =>
+				valueReads.some(r => r.node === el && r.claimedBy === owner) ||
+				candidates.some(
+					d =>
+						d.live &&
+						d !== owner.candidate &&
+						d.refs.some((/** @type {any} */ r) => r.node === el && r.claimedBy === owner)
+				)
+		);
+
 	let changed = true;
 	while (changed) {
 		changed = false;
@@ -1956,7 +2154,10 @@ export function analyze(program, code, options = {}) {
 				c.refs.every((/** @type {any} */ ref) => closureOk(ref, c)) &&
 				c.refs.every((/** @type {any} */ ref) => !ref.eager || ref.claimedBy) &&
 				(c.kind !== 'derived' || (!!c.scope && c.scope.safe && c.scope.claims > 0)) &&
-				// Like React, a memo only follows what its dependencies list.
+				// Like React, a memo only follows what its dependencies list. One
+				// that lists no converted state or signal only changes when its
+				// component renders anyway, so a computed would only add work.
+				(c.kind !== 'useMemo' || hasSource(c.owner)) &&
 				(c.kind !== 'useMemo' ||
 					[...c.owner.uses].every(
 						(/** @type {any} */ used) => !used.live || used.refs.some((/** @type {any} */ ref) => ref.dep === c.owner)
@@ -2163,6 +2364,9 @@ export function analyze(program, code, options = {}) {
 		const pure =
 			fixed(list.tracker, new Set()) &&
 			valueReads.every(r => r.frame !== list.frame || !inside(r.node, fn) || slotted(r)) &&
+			// Data (`row.value` next to `row.id`) is the item's like any field, but
+			// an element's value (`ref.current.value`) changes behind the row.
+			plainReads.every(r => !r.plain || r.frame !== list.frame || !inside(r.node, fn)) &&
 			candidates.every(
 				c => !bindings.has(c) || c.refs.every((/** @type {any} */ r) => !r.eager || !inside(r.node, fn) || slotted(r))
 			);
@@ -2211,7 +2415,14 @@ export function analyze(program, code, options = {}) {
  * @param {any[]} ancestors
  */
 function isComponentFrame(fn, ancestors) {
-	return isComponent(fn, ancestors.slice(0, ancestors.indexOf(fn)));
+	const at = ancestors.indexOf(fn);
+	// A class component's `render()` (Babel's ClassMethod, or ESTree's
+	// function under a MethodDefinition).
+	const method = fn.type === 'ClassMethod' ? fn : ancestors[at - 1];
+	if (method && /^(?:ClassMethod|MethodDefinition)$/.test(method.type) && !method.computed && !method.static) {
+		if (method.key.type === 'Identifier' && method.key.name === 'render') return true;
+	}
+	return isComponent(fn, ancestors.slice(0, at));
 }
 
 /**

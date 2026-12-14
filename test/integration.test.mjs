@@ -69,7 +69,7 @@ describe('vite 8', async () => {
 		assert.equal(app.stats.renders, 1);
 	});
 
-	test('production blocks only need the Preact version from its package manifest', async () => {
+	test('production blocks do not bundle the Preact package manifest', async () => {
 		const result = await build({
 			root: tmp,
 			configFile: false,
