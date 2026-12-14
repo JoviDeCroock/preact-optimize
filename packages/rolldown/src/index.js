@@ -243,13 +243,19 @@ export default function preactOptimize(options = {}) {
 		}
 		header += templates.join('');
 
-		// Keep directives ("use client") and hashbangs first.
+		// After the file's own imports, so they stay first (tools that rewrite
+		// imports expect them there) and so do the comments above them, where
+		// `@jsx` pragmas live. Without imports, after directives ("use client")
+		// and hashbangs, below any leading comments.
 		let at = program.hashbang ? program.hashbang.end : 0;
+		let first = true;
 		for (const stmt of program.body) {
-			if (stmt.type !== 'ExpressionStatement' || !stmt.directive) break;
-			at = stmt.end;
+			if (stmt.type === 'ImportDeclaration') at = stmt.end;
+			else if (first && stmt.type === 'ExpressionStatement' && stmt.directive) at = stmt.end;
+			else first = false;
 		}
 		if (at) s.appendLeft(at, '\n' + header);
+		else if (program.body.length) s.prependLeft(program.body[0].start, header);
 		else s.prepend(header);
 	});
 

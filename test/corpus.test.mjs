@@ -15,7 +15,7 @@ const OPTION_SETS = [{}, { hooks: true }, { hooks: true, hoistComponents: true }
 // [moved, reads] with `hooks: true`. Every reactive read moves.
 const COVERAGE = {
 	'counter.jsx': [5, 5],
-	'dashboard.jsx': [16, 16],
+	'dashboard.jsx': [14, 14], // `row.value` on plain rows is data, not a signal
 	'form.jsx': [18, 18],
 	'modal.jsx': [2, 2],
 	'search.jsx': [15, 15],

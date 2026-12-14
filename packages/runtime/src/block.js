@@ -1,5 +1,4 @@
-import { options } from 'preact';
-import manifest, * as preact from 'preact/package.json' with { type: 'json' };
+import { options, render } from 'preact';
 import { jsx } from 'preact/jsx-runtime';
 import { Signal, signal, untracked } from '@preact/signals';
 import { $text } from './signals.js';
@@ -190,7 +189,7 @@ export function $block(values, key) {
 		if (v != null && typeof v == 'object') return fallback(t, values, key);
 	}
 	// Subscribe to the epoch only where an effect may find a vnode later.
-	if (live) t.epoch.value;
+	if (live) t.epoch.valueOf();
 	return jsx(/** @type {string} */ (t.type), { __pob: () => values }, key);
 }
 
@@ -216,7 +215,7 @@ export function $list(vnode, items, row, t, pure) {
 			install('__pol', reconcile, clear);
 			clearList = clear;
 		}
-		t.epoch.value;
+		t.epoch.valueOf();
 		if (pure && Array.isArray(items)) {
 			vnode.props.__pol = () => [items, row, t];
 			return vnode;
@@ -364,12 +363,21 @@ function mount(dom, t) {
 	return (dom.__pb = { t, b, nodes, old: [], input: null, dispose: null });
 }
 
-// Preact 11.0 and 11.1 cleared handlers on unmount. 11.2 restored
-// bubbling through detached elements, as in 10.
-// Vite exposes a named version that lets it drop the rest of the manifest.
-// Native JSON modules only expose a default export. Import that directly
-// so Rolldown can also inline the property without bundling the manifest.
-const clearsListeners = /^11\.[01]\./.test(preact.version ?? manifest.version);
+/**
+ * Preact 11.0 and 11.1 cleared handlers on unmount; 11.2 restored bubbling
+ * through detached elements, as in 10. Ask Preact rather than its
+ * `package.json`, which plain bundlers can't import: every 11 keeps an
+ * element's handlers in `_listeners` (mangled `__e`).
+ */
+let clearsListeners = false;
+if (!LEGACY && typeof document != 'undefined') {
+	const parent = document.createElement('div');
+	// Any function is a handler; this one is never called.
+	render(jsx('i', { onClick: Object }), parent);
+	const probe = /** @type {any} */ (parent.firstChild);
+	render(null, parent);
+	clearsListeners = !!probe && !probe.__e;
+}
 
 /**
  * Stop a block's effect. On unmount, match Preact's listener lifetime.
@@ -669,10 +677,13 @@ options.__ = (vnode, parent) => {
 const prevDiff = options.__b;
 options.__b = vnode => {
 	const props = vnode.props;
-	if (adopted && typeof vnode.type == 'string' && (props.__pob || props.__pol)) {
+	if ((adopted || options.__s) && typeof vnode.type == 'string' && (props.__pob || props.__pol)) {
 		let root = vnode;
 		while (root.__) root = root.__;
-		if (adopted.has(root.__c?.__P)) {
+		// Render-to-string (which sets `options._skipEffects`, mangled `__s`)
+		// can render a block made before it started, e.g. JSX built in the
+		// browser and serialized later: it needs the original JSX too.
+		if (options.__s || adopted.has(root.__c?.__P)) {
 			if (props.__pob) {
 				const values = props.__pob();
 				vnode.props = fallback(values[0], values, vnode.key).props;
@@ -715,8 +726,10 @@ options.diffed = vnode => {
 const prevUnmount = /** @type {(vnode: any) => void} */ (options.unmount);
 options.unmount = vnode => {
 	if (typeof vnode.type == 'string') {
-		if (vnode.props.__pob && vnode.__e.__pb) dispose(vnode.__e, true);
-		else if (vnode.props.__pol) clearList(vnode.__e, true);
+		// Render-to-string unmounts vnodes it never gave an element.
+		const dom = vnode.__e;
+		if (vnode.props.__pob && dom && dom.__pb) dispose(dom, true);
+		else if (vnode.props.__pol && dom) clearList(dom, true);
 	}
 	prevUnmount(vnode);
 };

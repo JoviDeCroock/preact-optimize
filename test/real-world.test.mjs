@@ -527,3 +527,167 @@ describe('Preact 10 behaviour', () => {
 		assert.equal(typeof PREACT_10, 'boolean');
 	});
 });
+
+// Second round: hypothesis, uppy, instantsearch.js, posthog-js, formbricks and
+// squoosh.
+describe('second round of real apps', () => {
+	test('validation callbacks and plain helpers keep their values', async () => {
+		const code = `const z = { object: () => ({ refine: fn => fn, transform: fn => fn }) };
+			export const positive = z.object().refine(v => { const ok = v.value > 0; return ok; });
+			export const big = z.object().transform(v => v.value);
+			export default function (input) { const doubled = input.value * 2; return doubled; }`;
+		for (const via of VARIANTS) {
+			const { module, code: out } = await load(code, via, { hooks: true });
+			assert.doesNotMatch(out, /preact-optimize/, via);
+			assert.equal(module.positive({ value: -1 }), false, via);
+			assert.equal(module.big({ value: 10n }), 10n, via);
+			assert.equal(module.default({ value: 21 }), 42, via);
+		}
+	});
+
+	test('plain value fields neither bind nor pull in signals', async () => {
+		const code = `import { useState } from 'preact/hooks';
+			export const stats = {};
+			const OPTIONS = [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }];
+			export function App() {
+				const [selected, setSelected] = useState(OPTIONS[0]);
+				return (
+					<div>
+						<select onChange={e => setSelected(OPTIONS.find(o => o.value === e.currentTarget.value))}>
+							{OPTIONS.map(o => <option key={o.value} value={o.value} selected={o.value === selected.value}>{o.label}</option>)}
+						</select>
+						<p>{selected.value}: {selected.label}</p>
+					</div>
+				);
+			}`;
+		for (const via of ['babel', 'rolldown']) {
+			assert.doesNotMatch(await compile(code, via, {}), /preact-optimize\/signals/, via);
+		}
+		const pick = (/** @type {any} */ m, /** @type {HTMLElement} */ root) => {
+			const select = /** @type {HTMLSelectElement} */ (root.querySelector('select'));
+			select.value = 'b';
+			select.dispatchEvent(new window.Event('change', { bubbles: true }));
+		};
+		for (const options of ALL) await equivalent(code, [pick], options);
+	});
+
+	test('a value field nothing rules out binds nothing and renders as is', async () => {
+		const code = `export const stats = {};
+			function Field({ field }) { return <label title={field.value}>{field.value}</label>; }
+			export function App() { return <Field field={{ value: 'x' }} />; }`;
+		for (const via of ['babel', 'rolldown']) assert.match(await compile(code, via, {}), /\$attr/, via);
+		for (const options of ALL) await equivalent(code, [], options);
+	});
+
+	test('helpers go after the imports and below a leading pragma', async () => {
+		const { transformAsync } = await import('@babel/core');
+		const babelPlugin = (await import('../packages/babel/src/index.js')).default;
+		const withImports = `/** @jsx h */
+import { h } from 'preact';
+import { a } from './a';
+export function Icon() { return <svg><g><path d={a} /></g><g><path d="M0" /></g></svg>; }`;
+		const withoutImports = `/** @jsx h */
+const h = globalThis.h;
+export function Icon() { return <svg><g><path d="M0" /></g><g><path d="M1" /></g></svg>; }`;
+		const babel = async (/** @type {string} */ code) =>
+			(
+				await transformAsync(code, {
+					filename: 'x.jsx',
+					babelrc: false,
+					configFile: false,
+					parserOpts: { plugins: ['jsx'] },
+					plugins: [[babelPlugin, { hoist: true }]]
+				})
+			).code;
+		const viaRolldown = async (/** @type {string} */ code) => {
+			let out = '';
+			const bundle = await rolldown({
+				input: 'x.jsx',
+				external: id => id !== 'x.jsx',
+				logLevel: 'silent',
+				plugins: [
+					{
+						name: 'virtual',
+						resolveId: id => (id === 'x.jsx' ? id : null),
+						load: id => (id === 'x.jsx' ? code : null)
+					},
+					rolldownPlugin({ hoist: true }),
+					{ name: 'spy', transform: (c, id) => void (id === 'x.jsx' && (out = c)) }
+				]
+			});
+			await bundle.generate({ format: 'esm' });
+			return out;
+		};
+		for (const run of [babel, viaRolldown]) {
+			const out = await run(withImports);
+			assert.match(out, /^\/\*\* @jsx h \*\/\s*import \{ h \} from 'preact';\s*import \{ a \} from '\.\/a';/, out);
+			assert.ok(out.indexOf('preact-optimize/static') > out.indexOf("'./a'"), out);
+			assert.ok(/var _h/.test(out) && out.indexOf('var _h') > out.indexOf('preact-optimize/static'), out);
+			assert.match(await run(withoutImports), /^\/\*\* @jsx h \*\//);
+		}
+	});
+
+	test('a tree made before render-to-string renders from its JSX', async () => {
+		const { renderToString } = await import('preact-render-to-string');
+		const code = `export const stats = {};
+			export function make(items) {
+				return (
+					<section>
+						<h1 class="title">Export</h1>
+						<table>{items.map(i => <tr key={i.id}><td class="name">{i.name}</td><td>{i.count}</td></tr>)}</table>
+						<p class="note">{items.length} rows</p>
+					</section>
+				);
+			}
+			export function App() { return make([{ id: 1, name: 'a', count: 2 }]); }`;
+		const items = [
+			{ id: 1, name: 'a', count: 2 },
+			{ id: 2, name: 'b', count: 0 }
+		];
+		const out = {};
+		for (const via of VARIANTS) {
+			const { module, code: compiled } = await load(code, via, { hooks: true, blocks: true });
+			if (via !== 'none') assert.match(compiled, /\$list|\$block/, via);
+			// Built in a browser, serialized later (an HTML export).
+			const vnode = module.make(items);
+			out[via] = renderToString(vnode);
+			// And the client still renders blocks afterwards.
+			const root = container();
+			render(h(module.App, null), root);
+			await settle();
+			out[via] += root.innerHTML;
+			render(null, root);
+		}
+		assert.match(out.none, /<td class="name">b<\/td>/);
+		assert.equal(out.babel, out.none);
+		assert.equal(out.rolldown, out.none);
+	});
+
+	test('runtime modules survive pure-getter minification and plain bundlers', async () => {
+		const { parseSync } = await import('@babel/core');
+		const { readdirSync, readFileSync } = await import('node:fs');
+		const dir = new URL('../packages/runtime/src/', import.meta.url);
+		for (const file of readdirSync(dir).filter(f => f.endsWith('.js'))) {
+			const code = readFileSync(new URL(file, dir), 'utf8');
+			const ast = parseSync(code, { filename: file, babelrc: false, configFile: false });
+			const walk = (/** @type {any} */ node) => {
+				if (!node || typeof node.type != 'string') return;
+				// A read kept only to subscribe is dropped by `pure_getters`.
+				if (node.type === 'ExpressionStatement' && node.expression.type === 'MemberExpression') {
+					assert.fail(`${file}:${node.loc.start.line} reads a property for its side effect`);
+				}
+				// Import attributes need a JSON plugin, and Rollup 2 can't parse them.
+				if (node.type === 'ImportDeclaration' && (node.attributes || []).length) {
+					assert.fail(`${file}:${node.loc.start.line} imports with attributes`);
+				}
+				for (const key of Object.keys(node)) {
+					const value = node[key];
+					if (key !== 'loc' && value && typeof value == 'object') {
+						for (const child of Array.isArray(value) ? value : [value]) walk(child);
+					}
+				}
+			};
+			walk(ast.program);
+		}
+	});
+});

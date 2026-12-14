@@ -68,13 +68,19 @@ export default function preactOptimize(api, options = {}) {
 
 				/** @type {Record<string, import('@babel/core').types.Identifier>} */
 				const helpers = {};
+				/** Statements that go after the file's own imports, in order. */
+				/** @type {any[]} */
+				const imports = [];
+				/** @type {any[]} */
+				const caches = [];
+				/** @type {any[]} */
+				const templateVars = [];
 				/** @param {'static' | 'signals' | 'block'} entry @param {string} name */
 				const helper = (entry, name) => {
 					if (!helpers[name]) {
 						const id = program.scope.generateUidIdentifier(name);
 						helpers[name] = id;
-						program.unshiftContainer(
-							'body',
+						imports.push(
 							t.importDeclaration([t.importSpecifier(id, t.identifier(name))], t.stringLiteral(`${runtime}/${entry}`))
 						);
 					}
@@ -144,7 +150,7 @@ export default function preactOptimize(api, options = {}) {
 					]);
 					// Unused components can drop their templates.
 					t.addComment(init, 'leading', '#__PURE__');
-					program.scope.push({ id: template, init });
+					templateVars.push(t.variableDeclaration('var', [t.variableDeclarator(template, init)]));
 					templates.set(block, template);
 					const call = t.callExpression(helper('block', '$block'), [
 						t.arrayExpression([t.cloneNode(template), ...values]),
@@ -185,7 +191,7 @@ export default function preactOptimize(api, options = {}) {
 
 				for (const hoist of plan.hoists) {
 					const cache = program.scope.generateUidIdentifier('h');
-					program.scope.push({ id: cache, kind: 'var' });
+					caches.push(t.variableDeclarator(cache));
 					// `_h || $static(() => <jsx />, v => (_h = v), 1)`: evaluated on first
 					// use rather than at module init, which sidesteps TDZ and import
 					// cycles for hoisted component references. Server renders create
@@ -223,6 +229,22 @@ export default function preactOptimize(api, options = {}) {
 					else fn.body = t.blockStatement([declaration, t.returnStatement(fn.body)]);
 				}
 
+				// After the file's own imports, so they stay first (tools that
+				// rewrite imports expect them there) and so do the comments above
+				// them, where `@jsx` pragmas live.
+				const added = [...imports, ...(caches.length ? [t.variableDeclaration('var', caches)] : []), ...templateVars];
+				const body = program.get('body');
+				const last = body.findLast(stmt => stmt.isImportDeclaration());
+				if (last) {
+					last.insertAfter(added);
+				} else {
+					const first = body[0];
+					if (first && first.node.leadingComments) {
+						added[0].leadingComments = first.node.leadingComments;
+						first.node.leadingComments = null;
+					}
+					program.unshiftContainer('body', added);
+				}
 				program.scope.crawl();
 			}
 		}

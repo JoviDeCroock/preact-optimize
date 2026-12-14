@@ -136,7 +136,7 @@ export function $useMemo(fn, deps, sources = []) {
 	return useMemo(
 		() =>
 			computed(() => {
-				for (const source of sources) source.value;
+				for (const source of sources) source.valueOf();
 				return fn();
 			}),
 		deps
@@ -204,7 +204,7 @@ function useReactiveEffect(hook, layout, fn, deps, sources) {
 			cleanup = latest.fn();
 		};
 		const dispose = effect(() => {
-			for (const source of latest.sources.value) source.value;
+			for (const source of latest.sources.value) source.valueOf();
 			if (!pending) {
 				pending = true;
 				afterUpdate(layout, run);
